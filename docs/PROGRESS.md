@@ -14,7 +14,11 @@
 - **修复正文误填进标题框并升级「标题 + 作者 + 排版 + 插图 + 官方草稿箱 API」双路线懒人发布**：
   - 网页版编辑器直填（免开发者配置）：在 `apps/extension/lib/wechat-publish.ts` 改为遍历全部候选编辑区并结合占位锚点（`请在这里输入标题`、`请输入作者`、`从这里开始写正文`）与垂直位置几何评分严格分离标题、作者、摘要与正文，杜绝新版双 ProseMirror 编辑器下把全文灌入标题框；新增原帖/生成配图自动分布插图、自动剔除文末「封面文案 / 配图建议」内部备注，以及居中独立图片块排版（`apps/extension/lib/export.ts`）。
   - 微信公众号官方开发者接口（可选）：新增 `apps/extension/lib/wechat-api.ts`，在「AI 设置」提供 AppID、AppSecret、默认作者名、默认封面 `media_id` 与可选自有反代地址配置及只读 `draft/count` 连通性测试（`40164` 自动提取出口 IP 提示加入白名单）；一键推送草稿箱自动完成 `stable_token` 缓存、`media/uploadimg` 外链插图转存微信图床、`material/add_material` 封面上传（支持本地封面 / AI 封面 / 正文首图 / 默认素材 / 900×383 自动生成标题封面卡）与 `draft/add` 写入草稿箱（绝不调用自动发布或群发接口）。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、72 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页与真实开发者账号草稿箱推送待用户更新包后实测确认。
+- **接入微信官方 MP 编辑器前端 JS 拓展（`window.__MP_Editor_JSAPI__`）并对齐 2026 插件排版规范**：
+  - 调研并落地微信开放文档最新规范（`mp_editor_jsapi.html` 与 `plugin_spec.html`），完整技术方案沉淀于 `docs/WECHAT_PUBLISHING.md`。
+  - 在 `apps/extension/lib/wechat-publish.ts` 优先通过 Chrome MV3 `scripting.executeScript({ world: 'MAIN' })` 调用微信官方 `window.__MP_Editor_JSAPI__`（`mp_editor_get_isready` → `mp_editor_set_content` → 可选 `mp_editor_change_cover`），原生写入富文本正文并同步 ProseMirror 状态与 `正文字数`，免开发者权限即可供个人号/未认证号使用；旧版编辑器或异常时自动回退至分离 DOM/粘贴注入与富文本剪贴板。
+  - 在 `apps/extension/lib/export.ts` 对齐微信 2026 编辑器插件开发规范：去除自定义 `font-family` 以兼容 iOS 17+ 微信默认字体栈，并为 `<pre>` 代码块开启移动端安全换行（`white-space:pre-wrap;word-break:break-word`）。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、73 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 

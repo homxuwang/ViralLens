@@ -245,9 +245,13 @@ export function App() {
             fillResult.filledAuthor && '作者',
             fillResult.filledDigest && '摘要',
             fillResult.filledBody && '排版正文',
+            fillResult.filledCover && '封面',
           ].filter(Boolean).join('、');
-          const imgHint = fillResult.insertedImages > 0 ? `，已自动插入 ${fillResult.insertedImages} 张配图` : '';
-          popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布${imgHint}），请审核后手动发布。${fillResult.warnings.join(' ')}`;
+          const extras = [
+            fillResult.method === 'jsapi' && '官方 JSAPI 写入',
+            fillResult.insertedImages > 0 && `已自动插入 ${fillResult.insertedImages} 张配图`,
+          ].filter(Boolean).join('，');
+          popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布${extras ? `，${extras}` : ''}），请审核后手动发布。${fillResult.warnings.join(' ')}`;
           popupTone = fillResult.filledBody ? 'success' : 'warning';
         } else {
           popupMsg = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;

@@ -85,7 +85,7 @@ function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHea
         i++;
       }
       if (i < lines.length) i++;
-      out.push(`<pre style="background:${palette.codeBg};padding:12px;border-radius:8px;overflow:auto;font-size:14px;line-height:1.6"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+      out.push(`<pre style="background:${palette.codeBg};padding:12px;border-radius:8px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.6"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
       continue;
     }
 
@@ -175,7 +175,8 @@ function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHea
 export function toWechatHtml(markdown: string, theme: WechatTheme = 'wechat-green'): string {
   const palette = PALETTES[theme];
   const inner = renderMarkdownBlocks(markdown, palette, true);
-  return `<section style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.85;color:${palette.text}">${inner}</section>`;
+  // Follow WeChat MP official plugin_spec (2026-08): omit custom font-family so iOS/Android use the native font stack.
+  return `<section style="font-size:15px;line-height:1.85;color:${palette.text}">${inner}</section>`;
 }
 
 export function toHtml(markdown: string) {

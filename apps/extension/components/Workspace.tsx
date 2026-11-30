@@ -303,6 +303,7 @@ export function Workspace({
         const draftOptions = {
           author: settings.wechatAuthor,
           images: autoInsertImages ? availableImages : [],
+          coverUrl: image || (autoInsertImages ? availableImages[0] : ''),
           stripAuxNotes,
         };
         const coverSourceLabel: Record<string, string> = {
@@ -341,8 +342,10 @@ export function Workspace({
                 result.filledAuthor && '作者',
                 result.filledDigest && '摘要',
                 result.filledBody && '排版正文',
+                result.filledCover && '封面',
               ].filter(Boolean).join('、');
               const extras = [
+                result.method === 'jsapi' && '已通过微信官方编辑器 JSAPI 写入',
                 result.insertedImages > 0 && `已自动插入 ${result.insertedImages} 张配图`,
                 result.strippedMetaNotes && '已剔除内部配图备注',
               ].filter(Boolean).join('，');

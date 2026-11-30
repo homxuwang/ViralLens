@@ -10,6 +10,7 @@ export interface WechatPublishPayload {
   bodyHtml: string;
   bodyText: string;
   images: string[];
+  coverUrl: string;
   insertedImages: number;
   strippedMetaNotes: boolean;
 }
@@ -17,6 +18,7 @@ export interface WechatPublishPayload {
 export interface WechatDraftOptions {
   author?: string;
   images?: string[];
+  coverUrl?: string;
   stripAuxNotes?: boolean;
 }
 
@@ -33,7 +35,8 @@ export interface WechatFillResult {
   filledAuthor: boolean;
   filledDigest: boolean;
   filledBody: boolean;
-  method: 'paste' | 'dom' | 'none';
+  filledCover?: boolean;
+  method: 'jsapi' | 'paste' | 'dom' | 'none';
   warnings: string[];
 }
 
@@ -250,6 +253,7 @@ export function parseWechatDraft(
   }
 
   const images = extractMarkdownImageUrls(bodyMarkdown);
+  const coverUrl = safeHttpImageUrl(options.coverUrl ?? '') ?? images[0] ?? '';
   const bodyHtml = toWechatHtml(bodyMarkdown, theme);
   const bodyText = bodyMarkdown.replace(/^#{1,4}\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1').trim();
 
@@ -262,6 +266,7 @@ export function parseWechatDraft(
     bodyHtml,
     bodyText,
     images,
+    coverUrl,
     insertedImages,
     strippedMetaNotes: auxResult.stripped,
   };
@@ -1069,6 +1074,185 @@ export async function findWechatEditorTabs(): Promise<WechatEditorTab[]> {
   return otherTabs.length ? probeWechatTabs(otherTabs) : [];
 }
 
+// Self-contained MAIN-world script invoking WeChat's official window.__MP_Editor_JSAPI__
+// Doc: https://developers.weixin.qq.com/doc/subscription/guide/product/mp_editor_jsapi.html
+async function fillWechatEditorViaJsApiInMainWorld(payload: WechatPublishPayload): Promise<WechatFillResult | null> {
+  try {
+    const parsed = new URL(location.href);
+    const t = parsed.searchParams.get('t') ?? '';
+    const action = parsed.searchParams.get('action') ?? '';
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'mp.weixin.qq.com' ||
+      parsed.pathname.startsWith('/s') ||
+      parsed.pathname.startsWith('/cgi-bin/home') ||
+      parsed.pathname.startsWith('/cgi-bin/appmsgpublish') ||
+      /list/i.test(action) ||
+      /list/i.test(t)
+    ) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  type MpJsApi = {
+    invoke?: (req: {
+      apiName: string;
+      apiParam?: Record<string, unknown>;
+      sucCb?: (res: unknown) => void;
+      errCb?: (err: unknown) => void;
+    }) => void;
+  };
+  const jsapi = (window as unknown as { __MP_Editor_JSAPI__?: MpJsApi }).__MP_Editor_JSAPI__;
+  if (!jsapi || typeof jsapi.invoke !== 'function') return null;
+
+  const invokeApi = <T,>(apiName: string, apiParam?: Record<string, unknown>, timeoutMs = 4500) =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${apiName} 超时`)), timeoutMs);
+      try {
+        jsapi.invoke!({
+          apiName,
+          ...(apiParam ? { apiParam } : {}),
+          sucCb: (res: unknown) => { clearTimeout(timer); resolve(res as T); },
+          errCb: (err: unknown) => { clearTimeout(timer); reject(err instanceof Error ? err : new Error(typeof err === 'string' ? err : `${apiName} 失败`)); },
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+
+  try {
+    const ready = await invokeApi<{ isReady?: boolean; isNew?: boolean }>('mp_editor_get_isready', undefined, 3000);
+    if (!ready?.isReady || !ready?.isNew) return null;
+  } catch {
+    return null;
+  }
+
+  const warnings: string[] = [];
+  if (payload.titleTruncated) warnings.push('标题超过公众号 64 字上限，已自动截取前 64 字。');
+
+  const isSearch = (el: Element) => {
+    if (el.getAttribute('type') === 'search' || el.getAttribute('role') === 'searchbox') return true;
+    if (/搜索|search|查找|关键词/i.test(el.getAttribute('placeholder') ?? '')) return true;
+    return Boolean(el.closest('.weui-desktop-search, [class*="search" i], [role="search"]'));
+  };
+  const ownHint = (el: Element) => `${el.id} ${el.className?.toString() ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
+  const tightCtx = (el: Element) => {
+    let node: Element | null = el;
+    let text = '';
+    let attrs = ownHint(el);
+    for (let depth = 0; depth < 3 && node?.parentElement; depth++) {
+      const parent: HTMLElement = node.parentElement;
+      if (parent.tagName === 'BODY' || parent.tagName === 'HTML') break;
+      if (parent.querySelectorAll('[contenteditable="true"]').length > 1) break;
+      const txt = (parent.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (txt.length > 260) break;
+      text += ` ${txt}`;
+      attrs += ` ${parent.id} ${parent.className?.toString() ?? ''}`;
+      node = parent;
+    }
+    return { text, attrs };
+  };
+  const setVal = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, value); else el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return el.value === value;
+  };
+  const writePlain = (el: HTMLElement, value: string) => {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return setVal(el as HTMLInputElement | HTMLTextAreaElement, value);
+    el.focus();
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (typeof document.execCommand === 'function') document.execCommand('insertText', false, value);
+    } catch { /* fallback */ }
+    if ((el.textContent ?? '').trim() !== value) {
+      el.textContent = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return (el.textContent ?? '').trim() === value;
+  };
+
+  // Fill Title / Author / Digest cleanly via strict selectors.
+  const editables = Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).filter(el => !isSearch(el));
+  const titleInput = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#title, textarea#title, input#title, textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
+  )).find(el => !isSearch(el)) ?? null;
+  const titleEl: HTMLElement | null = titleInput ?? (editables.find(el => {
+    if (/请在这里输入标题|输入标题|\btitle\b|title_input|appmsg_title/i.test(ownHint(el))) return true;
+    const ctx = tightCtx(el);
+    return !/从这里开始写正文/.test(ctx.text) && (/请在这里输入标题|输入标题|\b0\s*\/\s*64\b/.test(ctx.text) || /title_area|title_input|appmsg_title|js_title/i.test(ctx.attrs));
+  }) ?? null);
+
+  const authorInput = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#author, input#author, textarea#author, input[placeholder*="输入作者"], textarea[placeholder*="输入作者"]',
+  )).find(el => el !== titleEl && !isSearch(el)) ?? null;
+  const authorEl: HTMLElement | null = authorInput ?? (editables.find(el => {
+    if (el === titleEl) return false;
+    if (/请输入作者|输入作者|\bauthor\b|author_input|appmsg_author/i.test(ownHint(el))) return true;
+    const ctx = tightCtx(el);
+    return !/从这里开始写正文/.test(ctx.text) && (/请输入作者|输入作者|\b0\s*\/\s*8\b/.test(ctx.text) || /author_area|author_input|appmsg_author|js_author/i.test(ctx.attrs));
+  }) ?? null);
+
+  const digestEl = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，不填写则默认抓取正文"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
+  )).find(el => !isSearch(el)) ?? null;
+
+  let filledTitle = false;
+  if (titleEl && payload.title) filledTitle = writePlain(titleEl, payload.title);
+
+  let filledAuthor = false;
+  if (authorEl && payload.author) filledAuthor = writePlain(authorEl, payload.author);
+
+  let filledDigest = false;
+  if (digestEl && payload.digest) filledDigest = setVal(digestEl, payload.digest);
+
+  // Set full rich-text body via WeChat's official JSAPI!
+  let filledBody = false;
+  try {
+    await invokeApi('mp_editor_set_content', { content: payload.bodyHtml }, 6000);
+    filledBody = true;
+  } catch {
+    // Let caller fall back to DOM / clipboard if official set_content fails.
+    return null;
+  }
+
+  // Optionally set cover image via WeChat's official JSAPI when a cover URL is present.
+  let filledCover = false;
+  if (payload.coverUrl) {
+    try {
+      await invokeApi('mp_editor_change_cover', { oriImgUrl: payload.coverUrl }, 5000);
+      filledCover = true;
+    } catch {
+      // Non-fatal: external non-mmbiz cover URLs may require manual selection or official Draft API upload.
+    }
+  }
+
+  return {
+    ok: filledTitle || filledBody,
+    filledTitle,
+    filledAuthor,
+    filledDigest,
+    filledBody,
+    filledCover,
+    method: 'jsapi',
+    warnings,
+  };
+}
+
 export async function fillWechatEditorTab(
   tabId: number,
   markdown: string,
@@ -1080,25 +1264,47 @@ export async function fillWechatEditorTab(
   let result: WechatFillResult | null = null;
   let transportError = '';
 
-  try {
-    const response: unknown = await Promise.race([
-      browser.tabs.sendMessage(tabId, { type: 'FILL_WECHAT_EDITOR', payload }),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('页面通信超时')), 8000);
-      }),
-    ]);
-    if (response && typeof response === 'object' && 'ok' in response) {
-      result = response as WechatFillResult;
-    } else {
-      transportError = '页面脚本未返回有效响应';
+  // Priority 1: Official WeChat MP Editor JSAPI (window.__MP_Editor_JSAPI__) in MAIN world.
+  if (browser.scripting?.executeScript) {
+    try {
+      const exec = await browser.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: fillWechatEditorViaJsApiInMainWorld,
+        args: [payload],
+      });
+      const jsapiRes = exec?.[0]?.result as WechatFillResult | null | undefined;
+      if (jsapiRes && typeof jsapiRes === 'object' && 'ok' in jsapiRes && jsapiRes.ok) {
+        result = jsapiRes;
+      }
+    } catch {
+      // Fall through to content script messaging below.
     }
-  } catch (err) {
-    transportError = err instanceof Error ? err.message : '页面脚本未连接';
-    result = null;
-  } finally {
-    clearTimeout(timer);
   }
 
+  // Priority 2: Content script DOM / paste fill (supports classic UEditor and fallback environments).
+  if (!result || !result.ok) {
+    try {
+      const response: unknown = await Promise.race([
+        browser.tabs.sendMessage(tabId, { type: 'FILL_WECHAT_EDITOR', payload }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('页面通信超时')), 8000);
+        }),
+      ]);
+      if (response && typeof response === 'object' && 'ok' in response) {
+        result = response as WechatFillResult;
+      } else {
+        transportError = '页面脚本未返回有效响应';
+      }
+    } catch (err) {
+      transportError = err instanceof Error ? err.message : '页面脚本未连接';
+      result = null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Priority 3: ISOLATED world scripting injection fallback (works even if tab wasn't refreshed).
   if ((!result || !result.ok) && browser.scripting?.executeScript) {
     try {
       const exec = await browser.scripting.executeScript({
@@ -1106,7 +1312,7 @@ export async function fillWechatEditorTab(
         func: fillWechatEditorInPage,
         args: [payload],
       });
-      const injected = exec[0]?.result as WechatFillResult | undefined;
+      const injected = exec?.[0]?.result as WechatFillResult | undefined;
       if (injected && typeof injected === 'object' && 'ok' in injected) {
         result = injected;
       }
@@ -1141,6 +1347,7 @@ export async function fillWechatEditorTab(
     filledAuthor: result?.filledAuthor ?? false,
     filledDigest: result?.filledDigest ?? false,
     filledBody: false,
+    filledCover: false,
     method: 'none',
     copiedFallback,
     insertedImages: payload.insertedImages,

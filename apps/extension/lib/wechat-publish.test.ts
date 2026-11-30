@@ -179,7 +179,41 @@ describe('微信公众号编辑器填充与安全边界', () => {
     expect(found.map(t => t.tabId)).toEqual([3, 2]);
   });
 
-  it('当 content script 未连接时通过 scripting.executeScript 兜底探测和填充；彻底失败时保留原因并复制剪贴板', async () => {
+  it('优先通过 Chrome MV3 MAIN world 调用微信官方 window.__MP_Editor_JSAPI__ 写入正文与封面', async () => {
+    executeScript.mockResolvedValueOnce([
+      {
+        result: {
+          ok: true,
+          filledTitle: true,
+          filledAuthor: true,
+          filledDigest: true,
+          filledBody: true,
+          filledCover: true,
+          method: 'jsapi',
+          warnings: [],
+        },
+      },
+    ]);
+    updateTab.mockResolvedValue({});
+
+    const res = await fillWechatEditorTab(7, '# 标题\n\n正文内容', 'wechat-green', {
+      author: '作者',
+      coverUrl: 'https://mmbiz.qpic.cn/mmbiz_png/demo/0',
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.method).toBe('jsapi');
+    expect(res.filledBody).toBe(true);
+    expect(res.filledCover).toBe(true);
+    expect(executeScript).toHaveBeenCalledWith(expect.objectContaining({
+      target: { tabId: 7 },
+      world: 'MAIN',
+    }));
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(updateTab).toHaveBeenCalledWith(7, { active: true });
+  });
+
+  it('当官方 JSAPI 不可用且 content script 未连接时，自动走 ISOLATED 注入兜底；彻底失败时保留原因并复制剪贴板', async () => {
     query.mockResolvedValue([{ id: 9, active: true }]);
     sendMessage.mockRejectedValueOnce(new Error('Could not establish connection. Receiving end does not exist.'));
     executeScript.mockResolvedValueOnce([
@@ -197,12 +231,15 @@ describe('微信公众号编辑器填充与安全边界', () => {
     expect(found).toHaveLength(1);
     expect(found[0]?.tabId).toBe(9);
 
+    // 1) MAIN world JSAPI returns null -> 2) sendMessage rejects -> 3) ISOLATED injection succeeds
+    executeScript.mockResolvedValueOnce([{ result: null }]);
     sendMessage.mockRejectedValueOnce(new Error('Could not establish connection.'));
     executeScript.mockResolvedValueOnce([
       {
         result: {
           ok: true,
           filledTitle: true,
+          filledAuthor: false,
           filledDigest: false,
           filledBody: true,
           method: 'paste',
@@ -217,6 +254,8 @@ describe('微信公众号编辑器填充与安全边界', () => {
     expect(injectedFill.filledBody).toBe(true);
     expect(updateTab).toHaveBeenCalledWith(9, { active: true });
 
+    // All three paths fail -> clipboard fallback + real transport error preserved
+    executeScript.mockRejectedValueOnce(new Error('MAIN world denied'));
     sendMessage.mockRejectedValueOnce(new Error('disconnected'));
     executeScript.mockRejectedValueOnce(new Error('Cannot access contents of url'));
     const fallback = await fillWechatEditorTab(9, '# 测试\n\n正文内容');
