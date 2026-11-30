@@ -3,6 +3,8 @@ import { browser } from 'wxt/browser';
 import { classifyPage, isKnownPlatformHost, isReadableWebUrl } from '../lib/page-context';
 import { Workspace } from './Workspace';
 import { OnboardingTour } from './OnboardingTour';
+import { NoticePopup } from './NoticePopup';
+import { classifyNotice, type NoticeItem, type NoticeTone } from '../lib/notice';
 import {
   ACTION_LABELS,
   canQuickTransformUrl,
@@ -63,24 +65,43 @@ export function App() {
   const [consentChecked, setConsentChecked] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
+  const [notice, setNotice] = useState<NoticeItem | null>(null);
 
   const consentGranted = consent ? isConsentCurrent(consent) : false;
 
-  async function scanWechatTabs() {
+  const pushNotice = useCallback((message: string, tone?: NoticeTone) => {
+    if (!message.trim()) {
+      setNotice(null);
+      return;
+    }
+    setNotice({ id: Date.now() + Math.random(), ...classifyNotice(message, tone) });
+  }, []);
+
+  const clearNotice = useCallback(() => setNotice(null), []);
+
+  async function scanWechatTabs(interactive = false) {
     setScanningTabs(true);
     try {
       const found = await findWechatEditorTabs();
       setWechatTabs(found);
       setSelectedWechatTabId(prev => (prev && found.some(t => t.tabId === prev) ? prev : found[0]?.tabId));
+      if (interactive) {
+        if (found.length) {
+          pushNotice(`已检测到 ${found.length} 个微信公众号图文编辑页，可直接一键填充。`, 'success');
+        } else {
+          pushNotice('未检测到已打开的公众号图文编辑页。请在另一标签页打开公众号「写新图文」编辑页（非草稿箱列表）并刷新后重试。', 'warning');
+        }
+      }
     } catch {
       setWechatTabs([]);
       setSelectedWechatTabId(undefined);
+      if (interactive) pushNotice('检测公众号编辑页失败，请重试。', 'error');
     } finally {
       setScanningTabs(false);
     }
   }
 
-  async function refresh() {
+  async function refresh(interactive = false) {
     setLoading(true); setError(''); setPage(undefined);
     try {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -92,15 +113,24 @@ export function App() {
         ]);
         if (reply && typeof reply === 'object' && 'url' in reply && 'title' in reply && typeof reply.url === 'string' && typeof reply.title === 'string') {
           setPage({ url: reply.url, title: reply.title, connected: true });
+          if (interactive) pushNotice(`已识别页面：${classifyPage(reply.url).label}`, 'success');
           return;
         }
       } catch {
-        if (tab.url && classifyPage(tab.url).platform !== 'unknown') setError('页面脚本未连接，请刷新网页后重试。');
+        if (tab.url && classifyPage(tab.url).platform !== 'unknown') {
+          const msg = '页面脚本未连接，请刷新网页后重试。';
+          setError(msg);
+          if (interactive) pushNotice(msg, 'warning');
+        }
       }
       if (!tab.url) throw new Error('无法读取当前页面。请先点击浏览器工具栏 ViralLens 图标授权，或在支持的网页上刷新后重试。');
       setPage({ url: tab.url, title: tab.title ?? '', connected: false });
-    } catch (e) { setError(e instanceof Error ? e.message : '读取失败，请重试'); }
-    finally { setLoading(false); }
+      if (interactive && !error) pushNotice('已刷新当前页面识别。', 'info');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '读取失败，请重试';
+      setError(msg);
+      if (interactive) pushNotice(msg, 'error');
+    } finally { setLoading(false); }
   }
 
   useEffect(() => {
@@ -136,6 +166,7 @@ export function App() {
     setPage(undefined);
     setWechatTabs([]);
     setSection(0);
+    pushNotice('已撤回隐私授权，扩展已停止页面读取与模型调用。', 'warning');
   }
 
   const handleTourNavigate = useCallback((nextSection: number) => {
@@ -154,6 +185,7 @@ export function App() {
   function startTour() {
     setOpenedDraftId(undefined);
     setOpenedNotice(undefined);
+    setNotice(null);
     setTourStep(0);
     setTourActive(true);
   }
@@ -172,6 +204,7 @@ export function App() {
     setRewriting(true);
     setRewriteError('');
     setOpenedNotice(undefined);
+    pushNotice(fillToWechat ? '正在解析原帖、生成稿件并填充到公众号编辑页…' : '正在解析当前页面并调用模型生成…', 'loading');
     try {
       const id = await quickRewrite(page.url, {
         action: quickAction,
@@ -179,7 +212,8 @@ export function App() {
         level: rewriteLevel,
         extraNote,
       });
-      let notice: string | undefined;
+      let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
+      let popupTone: NoticeTone = 'success';
       if (fillToWechat && selectedWechatTabId !== undefined) {
         const saved = await library.records.get(id);
         if (saved) {
@@ -190,17 +224,22 @@ export function App() {
               fillResult.filledDigest && '摘要',
               fillResult.filledBody && '排版正文',
             ].filter(Boolean).join('、');
-            notice = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布），请审核并补充配图后手动发布。${fillResult.warnings.join(' ')}`;
+            popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布），请审核并补充配图后手动发布。${fillResult.warnings.join(' ')}`;
+            popupTone = fillResult.filledBody ? 'success' : 'warning';
           } else {
-            notice = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;
+            popupMsg = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;
+            popupTone = 'warning';
           }
         }
       }
       setOpenedDraftId(id);
-      setOpenedNotice(notice);
+      setOpenedNotice(popupMsg);
       setSection(4);
+      pushNotice(popupMsg, popupTone);
     } catch (e) {
-      setRewriteError(e instanceof Error ? e.message : '生成失败，请重试。');
+      const msg = e instanceof Error ? e.message : '生成失败，请重试。';
+      setRewriteError(msg);
+      pushNotice(msg, 'error');
     } finally { setRewriting(false); }
   }
 
@@ -239,7 +278,7 @@ export function App() {
       <nav aria-label="主要功能" data-tour="main-nav">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setOpenedNotice(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
       <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
         {section === 0 ? <>
-          <article data-tour="page-card"><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); void scanWechatTabs(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
+          <article data-tour="page-card"><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(true); void scanWechatTabs(false); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
           {error && <p role="alert" className="error">{error}</p>}
           {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号 / GitHub）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
           {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
@@ -263,7 +302,7 @@ export function App() {
           {targetPlatform === 'wechat' && <div className="publish-box" data-tour="wechat-publish">
             <div className="row">
               <span className="control-label">公众号发布页联动（仅填草稿，不自动发布）</span>
-              <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs()}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
+              <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs(true)}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
             </div>
             <div className="segmented">{wechatThemes.map(theme => <button key={theme} type="button" disabled={rewriting} aria-pressed={wechatTheme === theme} onClick={() => setWechatTheme(theme)}>排版：{WECHAT_THEME_LABELS[theme]}</button>)}</div>
             {wechatTabs.length > 0 ? (
@@ -296,7 +335,7 @@ export function App() {
             <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」。'}</p>
           )}
           {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
-        </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} />}
+        </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} onNotify={pushNotice} />}
       </section>
       <OnboardingTour
         active={tourActive}
@@ -307,6 +346,7 @@ export function App() {
         onFinish={handleFinishTour}
       />
     </>}
+    <NoticePopup notice={notice} onClose={clearNotice} />
     <footer>
       <div>Local-first · 仅在主动操作时向配置服务发送素材</div>
       <div className="meta-links">

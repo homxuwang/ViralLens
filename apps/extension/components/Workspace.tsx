@@ -36,6 +36,7 @@ import {
   PROJECT_LICENSE,
   type PrivacyConsent,
 } from '../lib/privacy';
+import type { NoticeTone } from '../lib/notice';
 
 export function Workspace({
   section,
@@ -43,12 +44,14 @@ export function Workspace({
   openedNotice,
   consent,
   onRevokeConsent,
+  onNotify,
 }: {
   section: number;
   openedDraftId?: string;
   openedNotice?: string;
   consent?: PrivacyConsent;
   onRevokeConsent?: () => Promise<void>;
+  onNotify?: (message: string, tone?: NoticeTone) => void;
 }) {
   const [settings, setSettings] = useState(defaults);
   const [notes, setNotes] = useState<NoteContent[]>([]);
@@ -61,7 +64,11 @@ export function Workspace({
   const [openedRecord, setOpenedRecord] = useState<SavedContent>();
   const [image, setImage] = useState('');
   const [imagePrompt, setImagePrompt] = useState('');
-  const [status, setStatus] = useState('');
+  const [status, setRawStatus] = useState('');
+  const setStatus = (message: string, tone?: NoticeTone) => {
+    setRawStatus(message);
+    onNotify?.(message, tone);
+  };
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
   const [records, setRecords] = useState<SavedContent[]>([]);
@@ -75,7 +82,7 @@ export function Workspace({
   const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
   const [testPrompt, setTestPrompt] = useState('你好，请用一句话确认你能正常回复');
   const [testResult, setTestResult] = useState<ConnectionTestResult>();
-  useEffect(() => { loadSettings().then(setSettings).catch(() => setStatus('设置读取失败')); }, []);
+  useEffect(() => { loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败')); }, []);
   useEffect(() => {
     if (section !== 4) return;
     let active = true;
@@ -88,12 +95,12 @@ export function Workspace({
         setOpenedRecord(draft);
         setOutput(draft.body);
         setOutputSource(draft.sourceUrl);
-        setStatus(openedNotice || '稿件已保存到本浏览器，可编辑、复制或导出。');
+        setRawStatus(openedNotice || '稿件已保存到本浏览器，可编辑、复制或导出。');
       }
-    }).catch(() => { if (active) setStatus('内容库读取失败，请重试。'); });
+    }).catch(() => { if (active) setRawStatus('内容库读取失败，请重试。'); });
     return () => { active = false; };
   }, [section, openedDraftId, openedNotice]);
-  async function run(action: () => Promise<void>) { setBusy(true); setStatus('处理中…'); try { await action(); } catch (e) { setStatus(e instanceof Error ? e.message : '操作失败'); } finally { setBusy(false); } }
+  async function run(action: () => Promise<void>) { setBusy(true); setStatus('处理中…', 'loading'); try { await action(); } catch (e) { setStatus(e instanceof Error ? e.message : '操作失败', 'error'); } finally { setBusy(false); } }
   async function collect() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('没有当前网页');

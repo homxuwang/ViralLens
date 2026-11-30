@@ -9,7 +9,8 @@
 - **最小 Token 连通性验证与测试对话**：在 `apps/extension/lib/ai.ts` 新增 `testModelConnection` 与 `formatConnectionSummary`，支持在「AI 设置」一键发送极短探测词（限 `max_tokens: 16`，兼容 `max_completion_tokens` 自动降级；SaaS 模式走 `/v1/account` 消耗 0 额度）或发送一句简短测试对话（限 128 输出 Token），并在页面直接回显耗时、模型真实回复与实际 Token 消耗统计。
 - **GitHub 开源项目一键整理为公众号 / 小红书推荐文章**：新增 `githubRepoSlug` 页面识别与 `GitHubRepoExtractor`（自动提取仓库简介、Stars、Forks、协议、语言、标签、README 正文与演示图并自动过滤徽章图标）；在「当前页面」支持一键整理为去 AI 味的微信公众号/小红书/X 推荐文章并可直接填充到已打开的公众号编辑页；在「跨平台创作」新增「GitHub 开源项目 → 公众号推荐 / 小红书推荐」按钮（支持采集或粘贴 README）。
 - **修复公众号编辑页误填草稿箱搜索框严重 Bug**：修正 `apps/extension/lib/wechat-publish.ts` 的页面与输入框识别逻辑——严格拦截草稿箱列表页（`action=list_card` / `appmsgpublish` / 首页）并排除含「搜索」占位符或位于 `.weui-desktop-search` 内的输入框；强制要求定位到真实正文富文本编辑器或明确的编辑页 URL，增强新版/旧版公众号编辑器定位与跨窗口 Tab 检测，并补充回归单测。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、62 项 Vitest 单测（8 文件）与 `pnpm zip` 均通过。
+- **插件内弹框与顶部浮窗通知**：新增 `apps/extension/lib/notice.ts` 与 `apps/extension/components/NoticePopup.tsx`，所有操作结果与告警不再仅显示在侧边栏底部——错误和兜底提醒（如未检测到公众号编辑页已自动复制富文本）以居中醒目弹框呈现并需点击「知道了」关闭，成功与处理中状态以顶部浮窗即时提示（6 秒自动收起或手动关闭）。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、65 项 Vitest 单测（9 文件）与 `pnpm zip` 均通过。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 
