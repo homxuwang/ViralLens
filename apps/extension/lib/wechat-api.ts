@@ -82,6 +82,7 @@ export function formatWechatApiError(errcode: number, errmsg = ''): string {
   if (errcode === 40125) return '公众号 AppSecret 无效，请在公众号后台核对或重新生成。';
   if (errcode === 48001) return '当前公众号未开通草稿箱 API 权限（个人主体或未认证账号可能受限），请继续使用免配置的「填充到公众号编辑页」功能。';
   if (errcode === 40007) return '封面永久素材 media_id 无效，请清空「默认封面 media_id」后重试（将自动上传封面）。';
+  if (errcode === 40113) return '图片文件格式不受微信支持（微信仅接受 JPG / PNG / GIF，不支持 WebP / AVIF / SVG）；已自动启用格式转换，若仍报错请改选 JPG/PNG 本地封面或留空自动生成。';
   if (errcode === 45009) return '公众号接口调用达到今日频率上限，请稍后再试。';
   if (errcode === 40001 || errcode === 42001) return '公众号 access_token 已失效，请重试以重新获取凭证。';
   return `微信接口返回错误 ${errcode}${errmsg ? `：${errmsg}` : ''}`;
@@ -194,25 +195,105 @@ export async function testWechatApiConnection(
     method: 'GET',
     signal: AbortSignal.timeout(20000),
   });
-  const data = await parseWechatJson(response);
+  const data = await parseWechatJson(response, 'GET /cgi-bin/draft/count');
   const draftCount = typeof data.total_count === 'number' ? data.total_count : 0;
   return { latencyMs: Math.max(1, Date.now() - started), draftCount };
 }
 
-function inferImageFilename(urlOrType: string, fallbackBase: string): string {
-  if (/png/i.test(urlOrType)) return `${fallbackBase}.png`;
-  if (/webp/i.test(urlOrType)) return `${fallbackBase}.webp`;
-  if (/gif/i.test(urlOrType)) return `${fallbackBase}.gif`;
-  return `${fallbackBase}.jpg`;
+function detectWechatNativeImageFormat(bytes: Uint8Array): { mime: string; ext: string } | null {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return { mime: 'image/gif', ext: 'gif' };
+  }
+  return null;
 }
 
-async function fetchImageBlob(url: string): Promise<{ blob: Blob; filename: string }> {
+async function transcodeImageToJpeg(blob: Blob): Promise<Blob | null> {
+  if (typeof document === 'undefined') return null;
+  try {
+    let width = 0;
+    let height = 0;
+    let drawSource: CanvasImageSource | null = null;
+    let cleanup: (() => void) | undefined;
+
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(blob);
+      width = bitmap.width;
+      height = bitmap.height;
+      drawSource = bitmap;
+      cleanup = () => bitmap.close();
+    } else if (typeof Image !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const objectUrl = URL.createObjectURL(blob);
+      cleanup = () => URL.revokeObjectURL(objectUrl);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('image decode failed'));
+        el.src = objectUrl;
+      });
+      width = img.naturalWidth || img.width;
+      height = img.naturalHeight || img.height;
+      drawSource = img;
+    }
+
+    try {
+      if (!drawSource || !width || !height) return null;
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
+      const out = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+      return out && out.size > 0 ? out : null;
+    } finally {
+      cleanup?.();
+    }
+  } catch {
+    return null;
+  }
+}
+
+// WeChat media/uploadimg and material/add_material reject WebP/AVIF/SVG (errcode 40113).
+// Validate real file magic bytes and automatically transcode WebP/AVIF/oversized images to JPEG.
+export async function normalizeImageForWechat(blob: Blob, fallbackBase = 'image'): Promise<{ blob: Blob; filename: string }> {
+  if (!blob.size) throw new Error('图片内容为空');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const nativeFmt = detectWechatNativeImageFormat(bytes);
+  if (nativeFmt && bytes.length <= 4_500_000) {
+    return {
+      blob: new Blob([bytes], { type: nativeFmt.mime }),
+      filename: `${fallbackBase}.${nativeFmt.ext}`,
+    };
+  }
+  const transcoded = await transcodeImageToJpeg(blob);
+  if (transcoded) {
+    const outBytes = new Uint8Array(await transcoded.arrayBuffer());
+    const outFmt = detectWechatNativeImageFormat(outBytes);
+    if (outFmt) {
+      return {
+        blob: new Blob([outBytes], { type: outFmt.mime }),
+        filename: `${fallbackBase}.${outFmt.ext}`,
+      };
+    }
+  }
+  throw new Error(`图片格式不受微信支持（原 MIME: ${blob.type || '未知'}），已跳过转存`);
+}
+
+async function fetchImageBlob(url: string, fallbackBase = 'image'): Promise<{ blob: Blob; filename: string }> {
   const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
   if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）`);
   const blob = await response.blob();
-  if (!blob.size) throw new Error('图片内容为空');
-  const filename = inferImageFilename(`${blob.type} ${url}`, 'image');
-  return { blob, filename };
+  return normalizeImageForWechat(blob, fallbackBase);
 }
 
 export async function uploadWechatBodyImage(base: string, token: string, blob: Blob, filename: string): Promise<string> {
@@ -223,7 +304,7 @@ export async function uploadWechatBodyImage(base: string, token: string, blob: B
     body: form,
     signal: AbortSignal.timeout(30000),
   });
-  const data = await parseWechatJson(response);
+  const data = await parseWechatJson(response, 'POST /cgi-bin/media/uploadimg');
   const url = typeof data.url === 'string' ? data.url : '';
   if (!url) throw new Error('微信图片上传接口未返回图片地址');
   return url;
@@ -237,7 +318,7 @@ export async function uploadWechatCoverMaterial(base: string, token: string, blo
     body: form,
     signal: AbortSignal.timeout(30000),
   });
-  const data = await parseWechatJson(response);
+  const data = await parseWechatJson(response, 'POST /cgi-bin/material/add_material');
   const mediaId = typeof data.media_id === 'string' ? data.media_id : '';
   if (!mediaId) throw new Error('微信封面素材上传未返回 media_id');
   return mediaId;
@@ -314,7 +395,7 @@ export async function pushDraftToWechatApi(
 
   const { token, base } = await getWechatStableToken(settings, false);
 
-  // Upload non-WeChat inline images to WeChat image hosting so draft renders cleanly.
+  // Upload non-WeChat inline images to WeChat image hosting (auto-converting WebP/AVIF to JPEG).
   let finalHtml = payload.bodyHtml;
   let uploadedImages = 0;
   let firstArticleImageBlob: { blob: Blob; filename: string } | null = null;
@@ -322,27 +403,34 @@ export async function pushDraftToWechatApi(
   for (const imgUrl of payload.images) {
     if (/^https?:\/\/mmbiz\.qpic\.cn\//i.test(imgUrl)) continue;
     try {
-      const fetched = await fetchImageBlob(imgUrl);
-      if (!firstArticleImageBlob) firstArticleImageBlob = fetched;
+      const fetched = await fetchImageBlob(imgUrl, `img_${uploadedImages + 1}`);
       const wxUrl = await uploadWechatBodyImage(base, token, fetched.blob, fetched.filename);
+      if (!firstArticleImageBlob) firstArticleImageBlob = fetched;
       finalHtml = finalHtml.split(imgUrl).join(wxUrl);
       uploadedImages++;
-    } catch {
-      warnings.push(`有 1 张外链插图因源站防盗链/跨域未能自动转存，请在草稿箱内手动替换。`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '拉取或转存失败';
+      void appendDebugLog({
+        level: 'warn',
+        scope: 'wechat-api',
+        summary: `跳过 1 张外链插图转存`,
+        detail: `${sanitizeUrlForLog(imgUrl)} | ${reason}`,
+      });
+      warnings.push('有 1 张外链插图因源站防盗链或格式受限未能自动转存，请在草稿箱内手动替换。');
     }
   }
 
-  // Resolve mandatory thumb_media_id in lazy priority order.
+  // Resolve mandatory thumb_media_id in lazy priority order with safe fallback.
   let thumbMediaId = '';
   let coverSource: WechatDraftPushResult['coverSource'] = 'auto-card';
 
   if (options.coverFile) {
-    const filename = inferImageFilename(options.coverFile.type, 'cover');
-    thumbMediaId = await uploadWechatCoverMaterial(base, token, options.coverFile, filename);
+    const normalized = await normalizeImageForWechat(options.coverFile, 'cover');
+    thumbMediaId = await uploadWechatCoverMaterial(base, token, normalized.blob, normalized.filename);
     coverSource = 'local-file';
   } else if (options.coverUrl?.trim()) {
     try {
-      const fetched = await fetchImageBlob(options.coverUrl.trim());
+      const fetched = await fetchImageBlob(options.coverUrl.trim(), 'cover');
       thumbMediaId = await uploadWechatCoverMaterial(base, token, fetched.blob, fetched.filename);
       coverSource = 'ai-or-url';
     } catch {
@@ -351,8 +439,12 @@ export async function pushDraftToWechatApi(
   }
 
   if (!thumbMediaId && firstArticleImageBlob) {
-    thumbMediaId = await uploadWechatCoverMaterial(base, token, firstArticleImageBlob.blob, firstArticleImageBlob.filename);
-    coverSource = 'article-image';
+    try {
+      thumbMediaId = await uploadWechatCoverMaterial(base, token, firstArticleImageBlob.blob, firstArticleImageBlob.filename);
+      coverSource = 'article-image';
+    } catch {
+      warnings.push('正文首图上传为封面受限，已自动回退默认封面卡。');
+    }
   }
 
   if (!thumbMediaId && settings.wechatDefaultThumbMediaId.trim()) {
@@ -396,7 +488,7 @@ export async function pushDraftToWechatApi(
     }),
     signal: AbortSignal.timeout(30000),
   });
-  const draftData = await parseWechatJson(draftResponse);
+  const draftData = await parseWechatJson(draftResponse, 'POST /cgi-bin/draft/add');
   const mediaId = typeof draftData.media_id === 'string' ? draftData.media_id : '';
   if (!mediaId) throw new Error('微信草稿箱接口未返回草稿 media_id');
 

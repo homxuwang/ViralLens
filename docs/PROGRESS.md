@@ -22,7 +22,8 @@
 - **修复一键直推公众号草稿箱报 `This function must be called during a user gesture`**：在 `apps/extension/lib/wechat-api.ts` 与 `apps/extension/lib/ai.ts` 申请域名权限前先检查 `browser.permissions.contains`（已授权直接跳过 `permissions.request`），并在 `apps/extension/components/App.tsx` 点击按钮时先完成公众号域名授权再调用耗时的 LLM 生成，彻底避免异步耗时后点击手势过期导致报错。
 - **配置一键导出 / 导入与批量域名授权**：在 `apps/extension/lib/ai.ts` 新增 `serializeSettingsBackup`、`parseSettingsBackup`（支持含密钥完整个人备份与去密钥安全备份）与 `authorizeAllConfigured`；在「AI 设置」顶部新增「配置备份与恢复（重装免重填）」卡片，支持一键导出 `virallens-settings.json`、重装后导入秒恢复大模型与公众号全部配置，并可一键批量授予全部已配置接口的域名权限。
 - **插件内自动脱敏运行与排障日志**：新增 `apps/extension/lib/debug-log.ts`，持久化记录最近 80 条大模型请求、公众号接口与编辑页填充日志（自动打码 API Key、AppSecret、Bearer Token 与 URL 中的 `access_token`）；`ai.ts` 连接失败时自动检测域名权限是否未授予并透出真实浏览器错误与请求地址，同时兼容用户填错重复的 `/chat/completions` 后缀；在「AI 设置」提供日志列表、一键复制脱敏日志、导出 `.txt` 与清空日志。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、77 项 Vitest 单测（11 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
+- **修复微信草稿箱上传图片报 `40113: unsupported file type`**：在 `apps/extension/lib/wechat-api.ts` 新增 `normalizeImageForWechat`，按真实文件魔数校验 JPG/PNG/GIF，并自动在浏览器内把 X/小红书等站点的 WebP/AVIF/大图转码为标准 JPEG 后再上传微信图床与封面素材；封面上传失败时安全回退默认封面卡，避免阻断 `draft/add`。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、78 项 Vitest 单测（11 文件）与 `pnpm zip` 均通过；真实公众号草稿箱推送端到端实测待用户更新包后确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 

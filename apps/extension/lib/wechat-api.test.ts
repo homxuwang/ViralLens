@@ -168,4 +168,25 @@ describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿�
     expect(result.coverSource).toBe('auto-card');
     expect(result.uploadedImages).toBe(0);
   });
+
+  it('拦截不受微信支持的 WebP/非图片响应并安全回退自动封面卡，避免触发 40113', async () => {
+    expect(formatWechatApiError(40113, 'unsupported file type')).toContain('JPG / PNG / GIF');
+
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-3', expires_in: 7200 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(webpBytes, { status: 200, headers: { 'Content-Type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'auto-thumb-webp-fallback' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-3' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await pushDraftToWechatApi(baseSettings, '# 测试 WebP 兜底\n\n第一段正文。', {
+      extraImages: ['https://cdn.example.com/photo.webp'],
+    });
+    expect(result.mediaId).toBe('draft-3');
+    expect(result.coverSource).toBe('auto-card');
+    expect(result.warnings.length).toBeGreaterThan(0);
+    // Must NEVER send raw unsupported WebP bytes to WeChat media/uploadimg!
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/cgi-bin/media/uploadimg'))).toBe(false);
+  });
 });
