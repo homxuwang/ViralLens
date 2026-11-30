@@ -2,7 +2,18 @@ import { useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { extractSchema, type NoteContent } from '../lib/models';
 import { filterAndSortNotes, mergeNotes, rankNotes, summarizeSamples, type NoteSortKey } from '../lib/research';
-import { authorize, defaults, generate, generateImage, loadSettings, storeSettings, type Settings } from '../lib/ai';
+import {
+  authorize,
+  defaults,
+  formatConnectionSummary,
+  generate,
+  generateImage,
+  loadSettings,
+  storeSettings,
+  testModelConnection,
+  type ConnectionTestResult,
+  type Settings,
+} from '../lib/ai';
 import { library, saveContent, type SavedContent } from '../lib/storage';
 import { download, toHtml, type WechatTheme } from '../lib/export';
 import type { Task } from '../lib/prompts';
@@ -62,6 +73,8 @@ export function Workspace({
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState('');
   const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
+  const [testPrompt, setTestPrompt] = useState('你好，请用一句话确认你能正常回复');
+  const [testResult, setTestResult] = useState<ConnectionTestResult>();
   useEffect(() => { loadSettings().then(setSettings).catch(() => setStatus('设置读取失败')); }, []);
   useEffect(() => {
     if (section !== 4) return;
@@ -141,8 +154,31 @@ export function Workspace({
       <h3>SaaS</h3>{field('Worker 地址', 'workerUrl')}{field('访问令牌', 'token', true)}
       {action('保存并授权文本接口', async () => { await authorize(settings); await storeSettings(settings); setStatus('配置已保存，文本接口权限已授予'); })}
       {action('保存并授权图片接口', async () => { await authorize(settings, true); await storeSettings(settings); setStatus('图片接口已授权并保存'); })}
-      {action('测试文本连接（会消耗额度）', async () => { await generate(settings, 'rewrite', '请回复连接成功'); setStatus('已收到真实模型回复，文本连接成功'); })}
-      {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '' }; await storeSettings(next); setSettings(next); setStatus('本地密钥已删除'); })}
+      {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '' }; await storeSettings(next); setSettings(next); setTestResult(undefined); setStatus('本地密钥已删除'); })}
+      <div className="publish-box">
+        <span className="control-label">模型连通性与测试对话</span>
+        <p className="muted">连通性测试仅发送极短探测词（限制最多 16 个输出 Token，SaaS 模式消耗 0 额度）；也可发送一句短消息验证真实对话效果。</p>
+        {action('测试连通性（极少 Token）', async () => {
+          await authorize(settings);
+          const res = await testModelConnection(settings);
+          setTestResult(res);
+          setStatus(`连通成功！${formatConnectionSummary(res)}`);
+        })}
+        <label>测试对话（限 128 输出 Token）
+          <input type="text" value={testPrompt} onChange={e => setTestPrompt(e.target.value)} placeholder="输入一句简短测试消息，如：你好" />
+        </label>
+        {action('发送测试对话', async () => {
+          if (!testPrompt.trim()) throw new Error('请输入一句简短测试消息');
+          await authorize(settings);
+          const res = await testModelConnection(settings, testPrompt);
+          setTestResult(res);
+          setStatus(`测试对话成功！${formatConnectionSummary(res)}`);
+        })}
+        {testResult && <div className="test-receipt">
+          <small>模型：{testResult.model} · {formatConnectionSummary(testResult)}</small>
+          <p><strong>模型回复：</strong>{testResult.reply}</p>
+        </div>}
+      </div>
     </article>
     <article>
       <h2>隐私授权与开源声明</h2>

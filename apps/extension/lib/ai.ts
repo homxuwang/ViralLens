@@ -19,13 +19,88 @@ async function requestPermission(endpoint: string) {
 export async function authorize(settings: Settings, image = false) {
   await requestPermission(settings.mode === 'saas' ? settings.workerUrl : image ? settings.imageEndpoint : settings.endpoint);
 }
-async function jsonRequest(url: string, headers: Record<string,string>, body: unknown) {
+async function jsonRequest(url: string, headers: Record<string,string>, body: unknown, method: 'POST' | 'GET' = 'POST') {
   let response: Response;
-  try { response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(120000) }); }
+  try {
+    response = await fetch(url, {
+      method,
+      headers: method === 'POST' ? { 'Content-Type': 'application/json', ...headers } : headers,
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(120000),
+    });
+  }
   catch { throw new Error('接口连接失败或超时，请检查网络、跨域策略；可配置用户自有代理。密钥不会转发到开发者服务器。'); }
-  if (!response.ok) throw new Error(`接口返回 HTTP ${response.status}，请检查权限、模型、密钥或额度。`);
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const errText = (await response.text()).replace(/\s+/g, ' ').trim();
+      if (errText) detail = `（${errText.slice(0, 140)}）`;
+    } catch {
+      detail = '';
+    }
+    throw new Error(`接口返回 HTTP ${response.status}，请检查权限、模型、密钥或额度。${detail}`);
+  }
   return response.json() as Promise<unknown>;
 }
+
+export interface TokenUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+}
+
+export interface ConnectionTestResult {
+  reply: string;
+  latencyMs: number;
+  model: string;
+  isPing: boolean;
+  maxTokens: number;
+  usage: TokenUsage | null;
+}
+
+function readNumber(obj: Record<string, unknown> | undefined, key: string): number | null {
+  const val = obj?.[key];
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function parseUsage(raw: unknown): TokenUsage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const usage = record.usage && typeof record.usage === 'object' ? (record.usage as Record<string, unknown>) : undefined;
+  if (usage) {
+    const prompt = readNumber(usage, 'prompt_tokens') ?? readNumber(usage, 'input_tokens');
+    const completion = readNumber(usage, 'completion_tokens') ?? readNumber(usage, 'output_tokens');
+    const total = readNumber(usage, 'total_tokens') ?? (prompt !== null && completion !== null ? prompt + completion : null);
+    if (prompt !== null || completion !== null || total !== null) {
+      return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
+    }
+  }
+  const meta = record.usageMetadata && typeof record.usageMetadata === 'object' ? (record.usageMetadata as Record<string, unknown>) : undefined;
+  if (meta) {
+    const prompt = readNumber(meta, 'promptTokenCount');
+    const completion = readNumber(meta, 'candidatesTokenCount');
+    const total = readNumber(meta, 'totalTokenCount') ?? (prompt !== null && completion !== null ? prompt + completion : null);
+    if (prompt !== null || completion !== null || total !== null) {
+      return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
+    }
+  }
+  return null;
+}
+
+export function formatConnectionSummary(result: ConnectionTestResult): string {
+  if (result.maxTokens === 0) {
+    return `耗时 ${result.latencyMs} ms · 本次连通性验证消耗 0 额度 / 0 tokens`;
+  }
+  if (result.usage) {
+    const parts: string[] = [];
+    if (result.usage.promptTokens !== null) parts.push(`输入 ${result.usage.promptTokens}`);
+    if (result.usage.completionTokens !== null) parts.push(`输出 ${result.usage.completionTokens}`);
+    if (result.usage.totalTokens !== null) parts.push(`共 ${result.usage.totalTokens} tokens`);
+    return `耗时 ${result.latencyMs} ms · 本次消耗：${parts.join(' + ')}（已限最大输出 ${result.maxTokens} tokens）`;
+  }
+  return `耗时 ${result.latencyMs} ms · 服务商未返回 Token 统计（已限制最大输出 ${result.maxTokens} tokens）`;
+}
+
 const chatSchema = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().min(1) }) })).min(1) });
 export async function generate(settings: Settings, task: Task, input: string, images: string[] = []): Promise<string> {
   if (images.length && !settings.vision) throw new Error('请先配置支持视觉输入的模型并启用视觉能力');
@@ -51,6 +126,112 @@ export async function generate(settings: Settings, task: Task, input: string, im
   const result = chatSchema.parse(await jsonRequest(`${base}/chat/completions`, { Authorization: `Bearer ${settings.key}` }, { model: settings.model, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }] }));
   return result.choices[0]!.message.content;
 }
+
+export async function testModelConnection(settings: Settings, customMessage?: string): Promise<ConnectionTestResult> {
+  const started = Date.now();
+  const trimmed = customMessage?.trim() ?? '';
+  const isPing = !trimmed;
+  const maxTokens = isPing ? 16 : 128;
+  const promptText = isPing ? 'Reply OK' : trimmed;
+
+  if (settings.mode === 'saas') {
+    if (!settings.workerUrl || !settings.token) throw new Error('请先填写 SaaS Worker 地址和访问令牌');
+    const base = settings.workerUrl.replace(/\/$/, '');
+    if (isPing) {
+      const account = z.object({ id: z.string(), credits: z.number() }).parse(
+        await jsonRequest(`${base}/v1/account`, { Authorization: `Bearer ${settings.token}` }, undefined, 'GET'),
+      );
+      return {
+        reply: `SaaS 账户连通正常（当前剩余额度：${account.credits}）`,
+        latencyMs: Date.now() - started,
+        model: 'saas',
+        isPing: true,
+        maxTokens: 0,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    }
+    const raw = await jsonRequest(`${base}/v1/generate`, { Authorization: `Bearer ${settings.token}` }, { task: 'rewrite', input: promptText, images: [] });
+    const parsed = z.object({ text: z.string().min(1) }).parse(raw);
+    return {
+      reply: parsed.text.trim(),
+      latencyMs: Date.now() - started,
+      model: 'saas',
+      isPing: false,
+      maxTokens,
+      usage: parseUsage(raw),
+    };
+  }
+
+  if (!settings.key || !settings.model || !settings.endpoint) throw new Error('请先配置 API 地址、API Key 和模型名称');
+  const base = settings.endpoint.replace(/\/$/, '');
+
+  if (settings.provider === 'claude') {
+    const raw = await jsonRequest(
+      `${base}/messages`,
+      { 'x-api-key': settings.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      {
+        model: settings.model,
+        max_tokens: maxTokens,
+        ...(isPing ? {} : { system: '请简洁回复，不超过60字。' }),
+        messages: [{ role: 'user', content: promptText }],
+      },
+    );
+    const parsed = z.object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })) }).parse(raw);
+    const reply = parsed.content.map(c => c.text ?? '').join('\n').trim();
+    if (!reply) throw new Error('模型未返回文本');
+    return { reply, latencyMs: Date.now() - started, model: settings.model, isPing, maxTokens, usage: parseUsage(raw) };
+  }
+
+  if (settings.provider === 'gemini') {
+    const raw = await jsonRequest(
+      `${base}/models/${encodeURIComponent(settings.model)}:generateContent`,
+      { 'x-goog-api-key': settings.key },
+      {
+        ...(isPing ? {} : { system_instruction: { parts: [{ text: '请简洁回复，不超过60字。' }] } }),
+        contents: [{ parts: [{ text: promptText }] }],
+        generationConfig: { maxOutputTokens: maxTokens },
+      },
+    );
+    const parsed = z.object({ candidates: z.array(z.object({ content: z.object({ parts: z.array(z.object({ text: z.string().optional() })) }) })).min(1) }).parse(raw);
+    const reply = parsed.candidates[0]!.content.parts.map(p => p.text ?? '').join('\n').trim();
+    if (!reply) throw new Error('模型未返回文本');
+    return { reply, latencyMs: Date.now() - started, model: settings.model, isPing, maxTokens, usage: parseUsage(raw) };
+  }
+
+  const messages = isPing
+    ? [{ role: 'user', content: promptText }]
+    : [{ role: 'system', content: '请简洁回复，不超过60字。' }, { role: 'user', content: promptText }];
+
+  let raw: unknown;
+  try {
+    raw = await jsonRequest(
+      `${base}/chat/completions`,
+      { Authorization: `Bearer ${settings.key}` },
+      { model: settings.model, messages, max_tokens: maxTokens },
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('HTTP 400') && /max_completion_tokens|unsupported_parameter/i.test(msg)) {
+      raw = await jsonRequest(
+        `${base}/chat/completions`,
+        { Authorization: `Bearer ${settings.key}` },
+        { model: settings.model, messages, max_completion_tokens: Math.max(maxTokens, 32) },
+      );
+    } else {
+      throw err;
+    }
+  }
+  const parsed = chatSchema.parse(raw);
+  return {
+    reply: parsed.choices[0]!.message.content.trim(),
+    latencyMs: Date.now() - started,
+    model: settings.model,
+    isPing,
+    maxTokens,
+    usage: parseUsage(raw),
+  };
+}
+
 export async function generateImage(settings: Settings, prompt: string): Promise<string> {
   if (settings.mode === 'saas') throw new Error('SaaS 图片服务尚未配置，请使用图片 BYOK');
   if (!settings.imageKey) throw new Error('请配置图片 API Key');

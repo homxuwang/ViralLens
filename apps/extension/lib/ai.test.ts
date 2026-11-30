@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('wxt/browser', () => ({ browser: {} }));
-import { defaults, generate, generateImage } from './ai';
+import { defaults, formatConnectionSummary, generate, generateImage, testModelConnection } from './ai';
 afterEach(() => vi.unstubAllGlobals());
 it('OpenAI 兼容请求直接发送到用户地址并校验回复', async () => {
   const fetcher = vi.fn().mockResolvedValue(Response.json({ choices: [{ message: { content: '结果' } }] }));
@@ -31,4 +31,48 @@ it('SaaS 不上传 BYOK 密钥', async () => {
 it('图片调用接受 base64，不伪造生成结果', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: [{ b64_json: 'abc' }] })));
   expect(await generateImage({ ...defaults, imageKey: 'test' }, '原创封面')).toBe('data:image/png;base64,abc');
+});
+it('连通性测试使用最小 Token 探测并返回真实 Token 统计', async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({
+    choices: [{ message: { content: 'OK' } }],
+    usage: { prompt_tokens: 8, completion_tokens: 1, total_tokens: 9 },
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  const res = await testModelConnection({ ...defaults, key: 'k', model: 'gpt-4o-mini' });
+  const reqBody = JSON.parse(fetcher.mock.calls[0]?.[1].body as string) as { max_tokens: number; messages: { content: string }[] };
+  expect(reqBody.max_tokens).toBe(16);
+  expect(reqBody.messages).toEqual([{ role: 'user', content: 'Reply OK' }]);
+  expect(res.reply).toBe('OK');
+  expect(res.usage).toEqual({ promptTokens: 8, completionTokens: 1, totalTokens: 9 });
+  expect(formatConnectionSummary(res)).toContain('输入 8 + 输出 1 + 共 9 tokens');
+});
+it('支持测试对话并在 max_tokens 报 400 时自动降级 max_completion_tokens', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response('{"error":{"message":"Use max_completion_tokens instead"}}', { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '你好，一切正常。' } }] }));
+  vi.stubGlobal('fetch', fetcher);
+  const res = await testModelConnection({ ...defaults, key: 'k', model: 'o3-mini' }, '你好');
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  const retryBody = JSON.parse(fetcher.mock.calls[1]?.[1].body as string) as { max_completion_tokens?: number };
+  expect(retryBody.max_completion_tokens).toBe(128);
+  expect(res.reply).toBe('你好，一切正常。');
+  expect(formatConnectionSummary(res)).toContain('服务商未返回 Token 统计');
+});
+it('SaaS 连通性测试走 /v1/account 消耗 0 额度，Claude/Gemini 限制输出 Token', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ id: 'u1', credits: 25 }))
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'OK' }], usage: { input_tokens: 9, output_tokens: 2 } }))
+    .mockResolvedValueOnce(Response.json({ candidates: [{ content: { parts: [{ text: 'OK' }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1, totalTokenCount: 6 } }));
+  vi.stubGlobal('fetch', fetcher);
+
+  const saasRes = await testModelConnection({ ...defaults, mode: 'saas', workerUrl: 'https://worker.example', token: 'tok' });
+  expect(saasRes.maxTokens).toBe(0);
+  expect(saasRes.reply).toContain('25');
+  expect(formatConnectionSummary(saasRes)).toContain('0 额度');
+
+  const claudeRes = await testModelConnection({ ...defaults, provider: 'claude', endpoint: 'https://api.anthropic.com/v1', key: 'k', model: 'claude' });
+  expect(claudeRes.usage).toEqual({ promptTokens: 9, completionTokens: 2, totalTokens: 11 });
+
+  const geminiRes = await testModelConnection({ ...defaults, provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', key: 'k', model: 'gemini' });
+  expect(geminiRes.usage).toEqual({ promptTokens: 5, completionTokens: 1, totalTokens: 6 });
 });
