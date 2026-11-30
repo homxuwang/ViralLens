@@ -20,7 +20,8 @@
   - 在 `apps/extension/lib/export.ts` 对齐微信 2026 编辑器插件开发规范：去除自定义 `font-family` 以兼容 iOS 17+ 微信默认字体栈，并为 `<pre>` 代码块开启移动端安全换行（`white-space:pre-wrap;word-break:break-word`）。
 - **AI 设置界面口语化与按模式精简展示**：将晦涩的「BYOK 真实模式 / SaaS 真实模式」改为普通用户一眼易懂的「自填模型 Key（个人推荐 · 直连大模型）」与「连接云端服务（团队 / 托管账号）」，选中对应方式时仅展开所需输入框，并将可选生图模型折叠收纳；同步口语化新手引导、隐私说明与错误提示文案。
 - **修复一键直推公众号草稿箱报 `This function must be called during a user gesture`**：在 `apps/extension/lib/wechat-api.ts` 与 `apps/extension/lib/ai.ts` 申请域名权限前先检查 `browser.permissions.contains`（已授权直接跳过 `permissions.request`），并在 `apps/extension/components/App.tsx` 点击按钮时先完成公众号域名授权再调用耗时的 LLM 生成，彻底避免异步耗时后点击手势过期导致报错。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、74 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
+- **配置一键导出 / 导入与批量域名授权**：在 `apps/extension/lib/ai.ts` 新增 `serializeSettingsBackup`、`parseSettingsBackup`（支持含密钥完整个人备份与去密钥安全备份）与 `authorizeAllConfigured`；在「AI 设置」顶部新增「配置备份与恢复（重装免重填）」卡片，支持一键导出 `virallens-settings.json`、重装后导入秒恢复大模型与公众号全部配置，并可一键批量授予全部已配置接口的域名权限。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、75 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 

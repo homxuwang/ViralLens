@@ -76,3 +76,36 @@ it('SaaS 连通性测试走 /v1/account 消耗 0 额度，Claude/Gemini 限制�
   const geminiRes = await testModelConnection({ ...defaults, provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', key: 'k', model: 'gemini' });
   expect(geminiRes.usage).toEqual({ promptTokens: 5, completionTokens: 1, totalTokens: 6 });
 });
+
+it('支持导出与导入配置文件（含密钥完整备份、去密钥安全备份与非法 JSON 拦截）', async () => {
+  const { parseSettingsBackup, serializeSettingsBackup } = await import('./ai');
+  const full = {
+    ...defaults,
+    provider: 'deepseek' as const,
+    endpoint: 'https://api.deepseek.com',
+    key: 'sk-secret-123',
+    model: 'deepseek-chat',
+    wechatAppId: 'wx123456',
+    wechatAppSecret: 'wx-secret-789',
+    wechatAuthor: '测试作者',
+  };
+
+  const withSecretsJson = serializeSettingsBackup(full, true);
+  const restoredFull = parseSettingsBackup(withSecretsJson);
+  expect(restoredFull.includesSecrets).toBe(true);
+  expect(restoredFull.settings.key).toBe('sk-secret-123');
+  expect(restoredFull.settings.wechatAppId).toBe('wx123456');
+  expect(restoredFull.settings.wechatAppSecret).toBe('wx-secret-789');
+  expect(restoredFull.settings.wechatAuthor).toBe('测试作者');
+
+  const noSecretsJson = serializeSettingsBackup(full, false);
+  const restoredSafe = parseSettingsBackup(noSecretsJson);
+  expect(restoredSafe.includesSecrets).toBe(false);
+  expect(restoredSafe.settings.key).toBe('');
+  expect(restoredSafe.settings.wechatAppSecret).toBe('');
+  expect(restoredSafe.settings.endpoint).toBe('https://api.deepseek.com');
+  expect(restoredSafe.settings.wechatAppId).toBe('wx123456');
+
+  expect(() => parseSettingsBackup('not-json')).toThrow(/JSON/);
+  expect(() => parseSettingsBackup('[]')).toThrow(/格式不正确/);
+});

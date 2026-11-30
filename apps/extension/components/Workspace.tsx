@@ -4,11 +4,14 @@ import { extractSchema, type NoteContent } from '../lib/models';
 import { filterAndSortNotes, mergeNotes, rankNotes, summarizeSamples, type NoteSortKey } from '../lib/research';
 import {
   authorize,
+  authorizeAllConfigured,
   defaults,
   formatConnectionSummary,
   generate,
   generateImage,
   loadSettings,
+  parseSettingsBackup,
+  serializeSettingsBackup,
   storeSettings,
   testModelConnection,
   type ConnectionTestResult,
@@ -94,6 +97,7 @@ export function Workspace({
   const [testPrompt, setTestPrompt] = useState('你好，请用一句话确认你能正常回复');
   const [testResult, setTestResult] = useState<ConnectionTestResult>();
   const [wechatApiTest, setWechatApiTest] = useState<WechatApiTestResult>();
+  const [exportIncludeSecrets, setExportIncludeSecrets] = useState(true);
   useEffect(() => { loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败')); }, []);
   useEffect(() => {
     if (section !== 4) return;
@@ -165,7 +169,53 @@ export function Workspace({
   const action = (label: string, fn: () => Promise<void>) => <button disabled={busy} onClick={() => void run(fn)}>{label}</button>;
   const field = (label: string, key: keyof Settings, secret = false) => <label>{label}<input type={secret ? 'password' : 'text'} value={String(settings[key])} onChange={e => setSettings({ ...settings, [key]: e.target.value })} /></label>;
   return <div>
-    {section === 5 ? <><article data-tour="ai-config">
+    {section === 5 ? <><article>
+      <h2>配置备份与恢复（重装免重填）</h2>
+      <p className="muted">可一次性导出当前大模型与微信公众号全部配置为 JSON 文件；下次重新安装或升级插件时，直接导入即可秒恢复。</p>
+      <label><input type="checkbox" checked={exportIncludeSecrets} onChange={e => setExportIncludeSecrets(e.target.checked)} />导出时包含密钥（API Key / 公众号 AppSecret，仅本人本地保管，切勿发给他人）</label>
+      <button type="button" disabled={busy} onClick={() => {
+        const json = serializeSettingsBackup(settings, exportIncludeSecrets);
+        const filename = exportIncludeSecrets ? 'virallens-settings.json' : 'virallens-settings-no-secrets.json';
+        download(json, filename, 'application/json');
+        setStatus(
+          exportIncludeSecrets
+            ? `已导出完整配置文件（${filename}，含密钥，请妥善本地保管）。`
+            : `已导出不含密钥的配置文件（${filename}）。`,
+          'success',
+        );
+      }}>导出当前配置（JSON）</button>
+      <label>导入配置文件（恢复模型与公众号配置）
+        <input type="file" accept=".json,application/json" disabled={busy} onChange={e => {
+          const input = e.target;
+          const file = input.files?.[0];
+          if (!file) return;
+          void run(async () => {
+            try {
+              const { settings: restored, includesSecrets } = parseSettingsBackup(await file.text());
+              await storeSettings(restored);
+              await clearWechatTokenCache().catch(() => undefined);
+              setSettings(restored);
+              setTestResult(undefined);
+              setWechatApiTest(undefined);
+              setStatus(
+                includesSecrets
+                  ? '配置文件已导入并保存（含模型与公众号密钥）！如为全新重装，请点一下「一键授权全部已配置接口」即可直接使用。'
+                  : '配置文件已导入并保存（不含密钥，请补填 API Key / AppSecret 后保存授权）。',
+                'success',
+              );
+            } finally {
+              input.value = '';
+            }
+          });
+        }} />
+      </label>
+      {action('一键授权全部已配置接口', async () => {
+        const origins = await authorizeAllConfigured(settings);
+        await storeSettings(settings);
+        setStatus(`已一次性授权 ${origins.length} 个接口域名权限并保存配置，现在可直接使用了！`, 'success');
+      })}
+    </article>
+    <article data-tour="ai-config">
       <h2>模型配置</h2><p className="muted">所有密钥仅保存在你的浏览器本地，不会上传给开发者。</p>
       <label>接入方式<select value={settings.mode} onChange={e => setSettings({ ...settings, mode: e.target.value as Settings['mode'] })}>
         <option value="byok">自填模型 Key（个人推荐 · 直连大模型）</option>

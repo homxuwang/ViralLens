@@ -13,10 +13,62 @@ export type Settings = z.infer<typeof settingsSchema>;
 export const defaults = settingsSchema.parse({});
 export async function loadSettings() { const data = await browser.storage.local.get('settings'); return settingsSchema.parse(data.settings ?? {}); }
 export async function storeSettings(settings: Settings) { await browser.storage.local.set({ settings: settingsSchema.parse(settings) }); }
-async function requestPermission(endpoint: string) {
+
+export function serializeSettingsBackup(settings: Settings, includeSecrets = true): string {
+  const normalized = settingsSchema.parse(settings);
+  const exported: Settings = includeSecrets
+    ? normalized
+    : { ...normalized, key: '', imageKey: '', token: '', wechatAppSecret: '' };
+  return JSON.stringify(
+    {
+      app: 'ViralLens',
+      type: 'settings-backup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      includesSecrets: includeSecrets,
+      settings: exported,
+    },
+    null,
+    2,
+  );
+}
+
+export function parseSettingsBackup(rawText: string): { settings: Settings; includesSecrets: boolean } {
+  if (!rawText.trim()) throw new Error('配置文件为空');
+  if (rawText.length > 500_000) throw new Error('配置文件过大，请选择有效的 ViralLens 配置 JSON');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('配置文件不是合法的 JSON 格式，请检查文件是否完整');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('配置文件格式不正确');
+  }
+  const obj = parsed as Record<string, unknown>;
+  const candidate = obj.type === 'settings-backup' && obj.settings && typeof obj.settings === 'object'
+    ? obj.settings
+    : obj;
+  let settings: Settings;
+  try {
+    settings = settingsSchema.parse(candidate);
+  } catch {
+    throw new Error('配置文件字段不合法，请确认这是 ViralLens 导出的配置文件');
+  }
+  const includesSecrets = Boolean(settings.key || settings.imageKey || settings.token || settings.wechatAppSecret);
+  return { settings, includesSecrets };
+}
+
+function originPatternForEndpoint(endpoint: string): string {
   const url = new URL(endpoint);
-  if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') throw new Error('接口必须使用 HTTPS（本机代理除外）');
-  const origins = [`${url.origin}/*`];
+  if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') {
+    throw new Error('接口必须使用 HTTPS（本机代理除外）');
+  }
+  return `${url.origin}/*`;
+}
+
+async function requestPermission(endpoint: string) {
+  const origins = [originPatternForEndpoint(endpoint)];
   if (typeof browser.permissions?.contains === 'function') {
     const alreadyGranted = await browser.permissions.contains({ origins }).catch(() => false);
     if (alreadyGranted) return;
@@ -25,6 +77,28 @@ async function requestPermission(endpoint: string) {
 }
 export async function authorize(settings: Settings, image = false) {
   await requestPermission(settings.mode === 'saas' ? settings.workerUrl : image ? settings.imageEndpoint : settings.endpoint);
+}
+
+export async function authorizeAllConfigured(settings: Settings): Promise<string[]> {
+  const endpoints: string[] = [];
+  if (settings.mode === 'saas') {
+    if (settings.workerUrl.trim()) endpoints.push(settings.workerUrl.trim());
+  } else {
+    if (settings.endpoint.trim()) endpoints.push(settings.endpoint.trim());
+    if (settings.imageKey.trim() && settings.imageEndpoint.trim()) endpoints.push(settings.imageEndpoint.trim());
+  }
+  if (settings.wechatAppId.trim() && settings.wechatAppSecret.trim()) {
+    endpoints.push(settings.wechatApiProxy.trim() || 'https://api.weixin.qq.com');
+  }
+  const origins = Array.from(new Set(endpoints.map(originPatternForEndpoint)));
+  if (!origins.length) throw new Error('当前没有需要授权的接口地址，请先填写配置');
+  if (typeof browser.permissions?.contains === 'function') {
+    const alreadyGranted = await browser.permissions.contains({ origins }).catch(() => false);
+    if (alreadyGranted) return origins;
+  }
+  const granted = await browser.permissions.request({ origins });
+  if (!granted) throw new Error('未授予部分或全部接口域名访问权限');
+  return origins;
 }
 async function jsonRequest(url: string, headers: Record<string,string>, body: unknown, method: 'POST' | 'GET' = 'POST') {
   let response: Response;
