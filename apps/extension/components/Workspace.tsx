@@ -10,8 +10,27 @@ import { withXPostSource } from '../lib/x-to-wechat';
 import { classifyPage } from '../lib/page-context';
 import { parseTopics, type TopicOption } from '../lib/topics';
 import { formatQuickRecordLabel } from '../lib/quick-rewrite';
+import {
+  GITHUB_REPO_URL,
+  LICENSE_URL,
+  NOTICE_URL,
+  PRIVACY_POLICY_URL,
+  PROJECT_AUTHOR,
+  PROJECT_LICENSE,
+  type PrivacyConsent,
+} from '../lib/privacy';
 
-export function Workspace({ section, openedDraftId }: { section: number; openedDraftId?: string }) {
+export function Workspace({
+  section,
+  openedDraftId,
+  consent,
+  onRevokeConsent,
+}: {
+  section: number;
+  openedDraftId?: string;
+  consent?: PrivacyConsent;
+  onRevokeConsent?: () => Promise<void>;
+}) {
   const [settings, setSettings] = useState(defaults);
   const [notes, setNotes] = useState<NoteContent[]>([]);
   const [creatorPage, setCreatorPage] = useState('');
@@ -103,7 +122,7 @@ export function Workspace({ section, openedDraftId }: { section: number; openedD
   const action = (label: string, fn: () => Promise<void>) => <button disabled={busy} onClick={() => void run(fn)}>{label}</button>;
   const field = (label: string, key: keyof Settings, secret = false) => <label>{label}<input type={secret ? 'password' : 'text'} value={String(settings[key])} onChange={e => setSettings({ ...settings, [key]: e.target.value })} /></label>;
   return <div>
-    {section === 5 ? <article>
+    {section === 5 ? <><article>
       <h2>模型配置</h2><p className="muted">密钥仅存浏览器本地，不会写入 D1。BYOK 请求直接发往配置地址；自有代理也由你自行配置。</p>
       <label>模式<select value={settings.mode} onChange={e => setSettings({ ...settings, mode: e.target.value as Settings['mode'] })}><option value="byok">BYOK 真实模式</option><option value="saas">SaaS 真实模式</option></select></label>
       <label>提供商<select value={settings.provider} onChange={e => { const p = e.target.value as Settings['provider']; const endpoints = { openai: 'https://api.openai.com/v1', claude: 'https://api.anthropic.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', deepseek: 'https://api.deepseek.com', custom: '' }; setSettings({ ...settings, provider: p, endpoint: endpoints[p], model: '' }); }}><option>openai</option><option>claude</option><option>gemini</option><option>deepseek</option><option>custom</option></select></label>
@@ -115,7 +134,19 @@ export function Workspace({ section, openedDraftId }: { section: number; openedD
       {action('保存并授权图片接口', async () => { await authorize(settings, true); await storeSettings(settings); setStatus('图片接口已授权并保存'); })}
       {action('测试文本连接（会消耗额度）', async () => { await generate(settings, 'rewrite', '请回复连接成功'); setStatus('已收到真实模型回复，文本连接成功'); })}
       {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '' }; await storeSettings(next); setSettings(next); setStatus('本地密钥已删除'); })}
-    </article> : section === 4 ? <article><h2>本地内容</h2><input placeholder="搜索标题、正文或类型" value={query} onChange={e => setQuery(e.target.value)} />
+    </article>
+    <article>
+      <h2>隐私授权与开源声明</h2>
+      <p className="muted">当前状态：{consent?.accepted ? `已授权（版本 ${consent.version}${consent.acceptedAt ? `，时间 ${consent.acceptedAt}` : ''}）` : '未授权'}</p>
+      <p className="muted">项目原作者：{PROJECT_AUTHOR} · 开源协议：{PROJECT_LICENSE}（二次开发与再分发必须保留原作者署名、LICENSE 与 NOTICE 声明）。</p>
+      <p className="meta-links">
+        <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">GitHub 开源仓库</a> ·{' '}
+        <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer">隐私政策</a> ·{' '}
+        <a href={LICENSE_URL} target="_blank" rel="noreferrer">LICENSE</a> ·{' '}
+        <a href={NOTICE_URL} target="_blank" rel="noreferrer">NOTICE 署名声明</a>
+      </p>
+      {onRevokeConsent && action('撤回隐私授权', async () => { await onRevokeConsent(); setStatus('已撤回隐私授权'); })}
+    </article></> : section === 4 ? <article><h2>本地内容</h2><input placeholder="搜索标题、正文或类型" value={query} onChange={e => setQuery(e.target.value)} />
       {action('加载 / 刷新内容库', async () => { setRecords(await library.records.orderBy('createdAt').reverse().toArray()); setStatus('本地记录已加载'); })}
       {action('导出全部记录', async () => { download(JSON.stringify(await library.records.toArray(), null, 2), 'virallens-backup.json', 'application/json'); setStatus('备份已导出，不包含密钥'); })}
       {records.filter(r => `${r.title} ${r.body} ${r.kind} ${formatQuickRecordLabel(r.meta)}`.toLowerCase().includes(query.toLowerCase())).map(r => <article key={r.id}><h3>{r.title}</h3><small>{r.kind === 'quick-rewrite' ? formatQuickRecordLabel(r.meta) : r.kind} · {r.createdAt}</small><button onClick={() => { setOpenedRecord(r); setOutput(r.body); setOutputSource(r.sourceUrl); setStatus('已打开记录，可编辑或导出'); }}>打开</button>{action('删除', async () => { await library.records.delete(r.id); setRecords(items => items.filter(x => x.id !== r.id)); if (openedRecord?.id === r.id) { setOpenedRecord(undefined); setOutput(''); setOutputSource(''); } setStatus('记录已删除'); })}</article>)}

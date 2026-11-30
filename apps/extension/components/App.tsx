@@ -12,6 +12,19 @@ import {
   type RewriteLevel,
   type TargetPlatform,
 } from '../lib/quick-rewrite';
+import {
+  acceptPrivacyConsent,
+  GITHUB_REPO_URL,
+  isConsentCurrent,
+  LICENSE_URL,
+  loadPrivacyConsent,
+  NOTICE_URL,
+  PRIVACY_POLICY_URL,
+  PROJECT_AUTHOR,
+  PROJECT_LICENSE,
+  revokePrivacyConsent,
+  type PrivacyConsent,
+} from '../lib/privacy';
 
 const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
 const actions: QuickAction[] = ['rewrite', 'summarize'];
@@ -30,6 +43,10 @@ export function App() {
   const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>('wechat');
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
   const [extraNote, setExtraNote] = useState('');
+  const [consent, setConsent] = useState<PrivacyConsent | null>(null);
+  const [consentChecked, setConsentChecked] = useState(false);
+
+  const consentGranted = consent ? isConsentCurrent(consent) : false;
 
   async function refresh() {
     setLoading(true); setError(''); setPage(undefined);
@@ -53,7 +70,29 @@ export function App() {
     } catch (e) { setError(e instanceof Error ? e.message : '读取失败，请重试'); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void refresh(); }, []);
+
+  useEffect(() => {
+    void loadPrivacyConsent()
+      .then(setConsent)
+      .catch(() => setConsent({ accepted: false, version: '', acceptedAt: null }));
+  }, []);
+
+  useEffect(() => {
+    if (consentGranted) void refresh();
+  }, [consentGranted]);
+
+  async function handleAcceptConsent() {
+    const next = await acceptPrivacyConsent();
+    setConsent(next);
+    setConsentChecked(false);
+  }
+
+  async function handleRevokeConsent() {
+    const next = await revokePrivacyConsent();
+    setConsent(next);
+    setPage(undefined);
+    setSection(0);
+  }
 
   const rawUrl = page?.url ?? '';
   const context = classifyPage(rawUrl);
@@ -82,37 +121,71 @@ export function App() {
   }
 
   return <main>
-    <header><span className="logo">V</span><div><strong>ViralLens</strong><small>研究 · 理解 · 原创</small></div><span className="badge">开发版 0.1</span></header>
-    <nav aria-label="主要功能">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
-    <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
-      {section === 0 ? <>
-        <article><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
-        {error && <p role="alert" className="error">{error}</p>}
-        {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
-        {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
+    <header><span className="logo">V</span><div><strong>ViralLens</strong><small>研究 · 理解 · 原创</small></div><span className="badge">开源版 0.1</span></header>
+    {consent === null ? <article><p className="muted">正在读取本地隐私授权状态…</p></article> : !consentGranted ? (
+      <section><p className="eyebrow">隐私与开源声明</p><h1>用户隐私授权</h1>
+        <article>
+          <h2>使用前请确认数据与隐私说明</h2>
+          <ul className="consent-list">
+            <li><strong>本地优先</strong>：采集的样本、报告、稿件与 BYOK 密钥均仅保存在当前浏览器本地，无后台静默抓取或用户行为埋点。</li>
+            <li><strong>主动触发才发送</strong>：仅在你点击采集/总结/改写/分析时，读取当前标签页可见内容，并直接发送到你自己配置的 BYOK 模型接口（或可选 SaaS 端点）。</li>
+            <li><strong>内容合规与可控</strong>：请确保对处理的内容具备合法使用权；你可随时在「AI 设置」撤回授权、清空密钥或删除本地数据。</li>
+            <li><strong>开源与署名</strong>：本项目基于 {PROJECT_LICENSE} 协议在 GitHub 开源，二次开发或再分发须保留原作者（{PROJECT_AUTHOR}）署名与 LICENSE/NOTICE 声明。</li>
+          </ul>
+          <p className="meta-links">
+            <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer">查看完整隐私政策</a> ·{' '}
+            <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">GitHub 开源仓库</a> ·{' '}
+            <a href={LICENSE_URL} target="_blank" rel="noreferrer">{PROJECT_LICENSE} 协议</a>
+          </p>
+          <label className="consent-check">
+            <input type="checkbox" checked={consentChecked} onChange={e => setConsentChecked(e.target.checked)} />
+            <span>我已阅读并同意《隐私政策与用户授权说明》，授权 ViralLens 在我主动操作时读取当前页可见内容并调用我配置的模型接口。</span>
+          </label>
+          <button type="button" className="primary-btn" disabled={!consentChecked} onClick={() => void handleAcceptConsent()}>同意并开始使用</button>
         </article>
-        <article><h2>一键总结 / 改写（去 AI 味）</h2>
-        <p className="muted">不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章或普通网页，按目标平台风格和改写深度一键生成并保存到本地。</p>
-        <div className="control-group"><span className="control-label">处理方式</span>
-          <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
-        </div>
-        <div className="control-group"><span className="control-label">目标平台形式</span>
-          <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => setTargetPlatform(item)}>{TARGET_LABELS[item]}</button>)}</div>
-        </div>
-        <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
-          <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
-          <p className="muted">{levelMeta.hint}</p>
-        </div>
-        <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder="如：面向职场新人、语气更克制、控制在 600 字内" /></label>
-        {canTransform ? (
-          <button type="button" className="primary-btn" onClick={() => void transformCurrentPage()} disabled={!readyToTransform || rewriting}>
-            {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
-          </button>
-        ) : (
-          <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章或任意文章网页后点击「刷新识别」。'}</p>
-        )}
-        {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
-      </> : <Workspace section={section} openedDraftId={openedDraftId} />}
-    </section><footer>Local-first · 仅在主动操作时向配置服务发送素材</footer>
+      </section>
+    ) : <>
+      <nav aria-label="主要功能">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
+      <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
+        {section === 0 ? <>
+          <article><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
+          {error && <p role="alert" className="error">{error}</p>}
+          {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
+          {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
+          </article>
+          <article><h2>一键总结 / 改写（去 AI 味）</h2>
+          <p className="muted">不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章或普通网页，按目标平台风格和改写深度一键生成并保存到本地。</p>
+          <div className="control-group"><span className="control-label">处理方式</span>
+            <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
+          </div>
+          <div className="control-group"><span className="control-label">目标平台形式</span>
+            <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => setTargetPlatform(item)}>{TARGET_LABELS[item]}</button>)}</div>
+          </div>
+          <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
+            <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
+            <p className="muted">{levelMeta.hint}</p>
+          </div>
+          <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder="如：面向职场新人、语气更克制、控制在 600 字内" /></label>
+          {canTransform ? (
+            <button type="button" className="primary-btn" onClick={() => void transformCurrentPage()} disabled={!readyToTransform || rewriting}>
+              {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
+            </button>
+          ) : (
+            <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章或任意文章网页后点击「刷新识别」。'}</p>
+          )}
+          {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
+        </> : <Workspace section={section} openedDraftId={openedDraftId} consent={consent} onRevokeConsent={handleRevokeConsent} />}
+      </section>
+    </>}
+    <footer>
+      <div>Local-first · 仅在主动操作时向配置服务发送素材</div>
+      <div className="meta-links">
+        作者 {PROJECT_AUTHOR} ·{' '}
+        <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">GitHub 开源</a> ·{' '}
+        <a href={PRIVACY_POLICY_URL} target="_blank" rel="noreferrer">隐私政策</a> ·{' '}
+        <a href={LICENSE_URL} target="_blank" rel="noreferrer">{PROJECT_LICENSE}</a> ·{' '}
+        <a href={NOTICE_URL} target="_blank" rel="noreferrer">二次开发须保留作者署名</a>
+      </div>
+    </footer>
   </main>;
 }

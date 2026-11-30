@@ -1,5 +1,11 @@
 # 开发进度
 
+## 2026-11-29 开源协议、作者署名与用户隐私授权
+
+- **开源协议与署名要求**：新增根目录 `LICENSE`（Apache License 2.0）与 `NOTICE`，明确规定任何二次开发或再分发必须保留原作者 `homxuwang` 署名及许可声明；在根目录、扩展与 Worker 的 `package.json` 及 `apps/extension/wxt.config.ts`（`homepage_url`）补齐 GitHub 开源地址与作者元数据。
+- **隐私政策与扩展内用户授权**：新增 `PRIVACY.md`（适用于用户查阅与 Chrome Web Store 隐私政策链接）与 `apps/extension/lib/privacy.ts`；在扩展侧栏加入首次使用隐私授权拦截页（勾选同意后才启用页面读取与模型调用）、页脚开源/隐私/署名链接，以及「AI 设置」内的授权状态展示与一键撤回授权能力。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、46 项 Vitest 单测（6 文件）与 `pnpm zip` 均通过。
+
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 
 - 按用户新需求，在「当前页面」提供不区分来源平台的**一键总结 / 改写**统一入口：

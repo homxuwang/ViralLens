@@ -1,6 +1,8 @@
 # ViralLens
 
-ViralLens 是一款 Chrome 侧栏扩展。打开你选中的 X 或小红书图文帖，可以一键生成中文稿件、保存到浏览器，再编辑、复制或导出到其他平台发布。扩展也支持小红书博主研究、单篇分析和微信公众号内容转换。
+开源地址：https://github.com/homxuwang/ViralLens ｜ [隐私政策与用户授权](PRIVACY.md) ｜ [Apache-2.0 开源协议](LICENSE) ｜ [作者署名声明](NOTICE)
+
+ViralLens 是一款本地优先（Local-first）的 Chrome 侧栏扩展。打开任意 X 帖子、小红书笔记、微信公众号文章或普通网页，可以不区分来源平台，一键按去 AI 味风格和轻/中/深改写程度总结或改写为微信公众号、小红书或 X 形式并保存到浏览器。扩展也支持小红书博主研究、单篇分析和跨平台内容转换。
 
 ## 快速开始
 
@@ -78,3 +80,16 @@ pnpm build
 SaaS 文本接口需要自行部署 Cloudflare Worker 和 D1，配置服务端密钥与访问令牌。一键图文改写使用 BYOK。部署流程见 [Cloudflare 部署说明](docs/DEPLOYMENT.md)。
 
 一键改写、本地保存与导出已使用隔离 Chromium、测试页面和模拟模型响应验证。真实站点访问和实际模型调用的验证情况见 [开发与验证进度](docs/PROGRESS.md)，本地验收步骤见 [测试说明](docs/TESTING.md)。
+
+## 隐私政策与用户授权
+
+- 首次打开扩展侧栏时，需要用户明确阅读并勾选同意隐私授权后才会启用页面读取与模型调用。
+- 仅在用户主动操作时读取当前标签页可见内容；数据与 BYOK 密钥均保存在用户本机浏览器，不向原作者服务器回传。
+- 用户可随时在「AI 设置 → 隐私授权与开源声明」中撤回授权、清空全部密钥或删除本地内容。完整条款见 [PRIVACY.md](PRIVACY.md)。
+
+## 开源协议与作者署名
+
+- 开源仓库：https://github.com/homxuwang/ViralLens
+- 原作者：`homxuwang`（https://github.com/homxuwang）
+- 开源协议：**Apache License 2.0**（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）
+- **二次开发要求**：你可以自由使用、修改、二次开发和再分发本项目，但依据 Apache License 2.0 第 4 条，**任何二次开发或再分发版本都必须保留原作者（`homxuwang`）署名、`LICENSE` 与 `NOTICE` 版权声明**。
