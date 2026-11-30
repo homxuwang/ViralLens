@@ -35,7 +35,8 @@ import type { WechatTheme } from '../lib/export';
 import {
   fillWechatEditorTab,
   findWechatEditorTabs,
-  WECHAT_THEME_LABELS,
+  WECHAT_THEME_CATALOG,
+  WECHAT_THEME_MAP,
   type WechatEditorTab,
 } from '../lib/wechat-publish';
 import { authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
@@ -44,7 +45,6 @@ const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创�
 const actions: QuickAction[] = ['rewrite', 'summarize'];
 const targets: TargetPlatform[] = ['wechat', 'xiaohongshu', 'x'];
 const levels: RewriteLevel[] = ['light', 'medium', 'deep'];
-const wechatThemes: WechatTheme[] = ['wechat-green', 'minimal'];
 
 export function App() {
   const [section, setSection] = useState(0);
@@ -58,7 +58,7 @@ export function App() {
   const [quickAction, setQuickAction] = useState<QuickAction>('rewrite');
   const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>('wechat');
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
-  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
+  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('auto');
   const [wechatTabs, setWechatTabs] = useState<WechatEditorTab[]>([]);
   const [selectedWechatTabId, setSelectedWechatTabId] = useState<number>();
   const [scanningTabs, setScanningTabs] = useState(false);
@@ -257,7 +257,8 @@ export function App() {
             fillResult.filledCover && '封面',
           ].filter(Boolean).join('、');
           const extras = [
-            fillResult.method === 'jsapi' && '官方 JSAPI 写入',
+            fillResult.resolvedThemeLabel && `排版风格：${fillResult.resolvedThemeLabel}`,
+            fillResult.method === 'jsapi' && '官方编辑器直写',
             fillResult.insertedImages > 0 && `已自动插入 ${fillResult.insertedImages} 张配图`,
           ].filter(Boolean).join('，');
           popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布${extras ? `，${extras}` : ''}），请审核后手动发布。${fillResult.warnings.join(' ')}`;
@@ -275,7 +276,8 @@ export function App() {
           stripAuxNotes: true,
         });
         const warnText = res.warnings.length ? ` 注意：${res.warnings.join(' ')}` : '';
-        popupMsg = `已自动生成并推送成品草稿到公众号「草稿箱」（转存插图 ${res.uploadedImages} 张，未自动发布），请前往草稿箱预览后发布。${warnText}`;
+        const themeNote = res.resolvedThemeLabel ? `排版：${res.resolvedThemeLabel} · ` : '';
+        popupMsg = `已自动生成并推送成品草稿到公众号「草稿箱」（${themeNote}转存插图 ${res.uploadedImages} 张，未自动发布），请前往草稿箱预览后发布。${warnText}`;
         popupTone = res.warnings.length ? 'warning' : 'success';
       }
       setOpenedDraftId(id);
@@ -347,10 +349,15 @@ export function App() {
           </div>
           {targetPlatform === 'wechat' && <div className="publish-box" data-tour="wechat-publish">
             <div className="row">
-              <span className="control-label">公众号发布页联动（仅填草稿，不自动发布）</span>
+              <span className="control-label">公众号智能排版与联动（仅填草稿，不自动发布）</span>
               <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs(true)}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
             </div>
-            <div className="segmented">{wechatThemes.map(theme => <button key={theme} type="button" disabled={rewriting} aria-pressed={wechatTheme === theme} onClick={() => setWechatTheme(theme)}>排版：{WECHAT_THEME_LABELS[theme]}</button>)}</div>
+            <label style={{ margin: '6px 0' }}>公众号排版风格（已集成开源「文颜」引擎 · 自动支持表格/代码高亮/外链脚注）
+              <select disabled={rewriting} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
+                {WECHAT_THEME_CATALOG.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+            <p className="muted" style={{ margin: '2px 0 8px' }}>{WECHAT_THEME_MAP[wechatTheme].tagline}</p>
             {wechatTabs.length > 0 ? (
               wechatTabs.length === 1 ? (
                 <p className="muted">已检测到公众号编辑页：{wechatTabs[0]!.currentDraftTitle || wechatTabs[0]!.pageTitle}</p>

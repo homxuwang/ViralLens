@@ -28,8 +28,11 @@ import {
   copyWechatRichText,
   fillWechatEditorTab,
   findWechatEditorTabs,
-  WECHAT_THEME_LABELS,
+  prepareWechatDraft,
+  WECHAT_THEME_CATALOG,
+  WECHAT_THEME_MAP,
 } from '../lib/wechat-publish';
+import { recommendWechatTheme } from '../lib/wechat-themes';
 import {
   authorizeWechatApi,
   clearWechatTokenCache,
@@ -91,9 +94,13 @@ export function Workspace({
   const [dateTo, setDateTo] = useState('');
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState('');
-  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
+  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('auto');
   const [autoInsertImages, setAutoInsertImages] = useState(true);
   const [stripAuxNotes, setStripAuxNotes] = useState(true);
+  const [footnoteLinks, setFootnoteLinks] = useState(true);
+  const [macCodeBlock, setMacCodeBlock] = useState(true);
+  const [showWechatPreview, setShowWechatPreview] = useState(false);
+  const [wechatPreview, setWechatPreview] = useState<{ html: string; title: string; themeLabel: string; reason: string } | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [testPrompt, setTestPrompt] = useState('你好，请用一句话确认你能正常回复');
   const [testResult, setTestResult] = useState<ConnectionTestResult>();
@@ -105,6 +112,42 @@ export function Workspace({
     if (section !== 5) return;
     void loadDebugLogs().then(setDebugLogs).catch(() => undefined);
   }, [section]);
+  useEffect(() => {
+    if (!showWechatPreview || !output.trim()) {
+      setWechatPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const availableImages = Array.from(new Set([
+        ...(image ? [image] : []),
+        ...(openedRecord?.original?.images ?? []),
+        ...notes.flatMap(n => n.images),
+      ].filter(Boolean))).slice(0, 6);
+      void prepareWechatDraft(output, wechatTheme, {
+        author: settings.wechatAuthor,
+        images: autoInsertImages ? availableImages : [],
+        coverUrl: image || (autoInsertImages ? availableImages[0] : ''),
+        stripAuxNotes,
+        footnoteLinks,
+        macCodeBlock,
+      }).then(payload => {
+        if (cancelled) return;
+        setWechatPreview({
+          html: payload.bodyHtml,
+          title: payload.title,
+          themeLabel: payload.resolvedThemeLabel ?? WECHAT_THEME_MAP[wechatTheme].label,
+          reason: payload.resolvedThemeReason ?? '',
+        });
+      }).catch(() => {
+        if (!cancelled) setWechatPreview(null);
+      });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showWechatPreview, output, wechatTheme, autoInsertImages, stripAuxNotes, footnoteLinks, macCodeBlock, image, openedRecord, notes, settings.wechatAuthor]);
   useEffect(() => {
     if (section !== 4) return;
     let active = true;
@@ -407,7 +450,10 @@ export function Workspace({
           images: autoInsertImages ? availableImages : [],
           coverUrl: image || (autoInsertImages ? availableImages[0] : ''),
           stripAuxNotes,
+          footnoteLinks,
+          macCodeBlock,
         };
+        const autoRec = wechatTheme === 'auto' && output.trim() ? recommendWechatTheme(output) : null;
         const coverSourceLabel: Record<string, string> = {
           'local-file': '本地选择封面',
           'ai-or-url': 'AI 生成封面',
@@ -417,24 +463,55 @@ export function Workspace({
         };
         return <div className="publish-box">
           <div className="row">
-            <span className="control-label">公众号懒人发布（标题 · 作者 · 排版 · 插图）</span>
-            <select aria-label="公众号排版主题" style={{ width: 'auto', marginTop: 0, padding: '4px 8px' }} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
-              <option value="wechat-green">{WECHAT_THEME_LABELS['wechat-green']}</option>
-              <option value="minimal">{WECHAT_THEME_LABELS.minimal}</option>
-            </select>
+            <span className="control-label">公众号智能排版与发布（开源「文颜」引擎）</span>
+            <button type="button" onClick={() => setShowWechatPreview(v => !v)}>
+              {showWechatPreview ? '收起排版预览' : '实时排版预览'}
+            </button>
           </div>
+          <label style={{ margin: '6px 0' }}>排版风格
+            <select aria-label="公众号排版主题" value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
+              {WECHAT_THEME_CATALOG.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          <p className="muted" style={{ margin: '2px 0 8px' }}>
+            {autoRec ? `智能匹配：${autoRec.reason}` : WECHAT_THEME_MAP[wechatTheme].tagline}
+          </p>
+          <label><input type="checkbox" checked={footnoteLinks} onChange={e => setFootnoteLinks(e.target.checked)} />外链自动转文末脚注（防止公众号吞掉外部链接）</label>
+          <label><input type="checkbox" checked={macCodeBlock} onChange={e => setMacCodeBlock(e.target.checked)} />代码块启用 Mac 样式与语法高亮</label>
           <label><input type="checkbox" checked={autoInsertImages} onChange={e => setAutoInsertImages(e.target.checked)} />自动插入可用配图到正文（当前可用 {availableImages.length} 张）</label>
           <label><input type="checkbox" checked={stripAuxNotes} onChange={e => setStripAuxNotes(e.target.checked)} />自动剔除文末「封面文案 / 配图建议」内部备注</label>
           <label>自定义封面图（可选，API 推送不选时自动用配图或生成封面卡）
             <input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => setCoverFile(e.target.files?.[0] ?? null)} />
           </label>
           {coverFile && <p className="muted">已选本地封面：{coverFile.name}</p>}
+          {action('AI 智能精排（自动整理小标题 / 金句 / 短段）', async () => {
+            if (!output.trim()) throw new Error('请先填写稿件正文');
+            const formatted = await generate(settings, 'wechatFormat', output);
+            setOutput(formatted);
+            setShowWechatPreview(true);
+            setStatus('AI 已完成公众号结构精排（未改动原事实），可在下方预览效果并推送草稿。', 'success');
+          })}
+          {showWechatPreview && (
+            <div className="wechat-preview-box">
+              <div className="row" style={{ marginBottom: 8 }}>
+                <span className="badge">实时效果预览 · {wechatPreview?.themeLabel ?? WECHAT_THEME_MAP[wechatTheme].label}</span>
+              </div>
+              {wechatPreview ? (
+                <>
+                  <h3 style={{ margin: '0 0 10px', fontSize: 18, lineHeight: 1.4 }}>{wechatPreview.title}</h3>
+                  <div className="wechat-preview-body" dangerouslySetInnerHTML={{ __html: wechatPreview.html }} />
+                </>
+              ) : (
+                <p className="muted">正在渲染公众号排版效果…</p>
+              )}
+            </div>
+          )}
           {action('填充到公众号编辑页（免开发者配置）', async () => {
             if (!output.trim()) throw new Error('请先填写稿件正文');
             const tabs = await findWechatEditorTabs();
             if (!tabs.length) {
-              await copyWechatRichText(output, wechatTheme, draftOptions);
-              setStatus('未检测到已打开的公众号图文编辑页；已将排版富文本复制到剪贴板，打开编辑页按 Ctrl+V 即可粘贴。', 'warning');
+              const copied = await copyWechatRichText(output, wechatTheme, draftOptions);
+              setStatus(`未检测到已打开的公众号图文编辑页；已按「${copied.resolvedThemeLabel ?? '智能排版'}」复制富文本到剪贴板，打开编辑页按 Ctrl+V 即可粘贴。`, 'warning');
               return;
             }
             const result = await fillWechatEditorTab(tabs[0]!.tabId, output, wechatTheme, draftOptions);
@@ -447,7 +524,8 @@ export function Workspace({
                 result.filledCover && '封面',
               ].filter(Boolean).join('、');
               const extras = [
-                result.method === 'jsapi' && '已通过微信官方编辑器 JSAPI 写入',
+                result.resolvedThemeLabel && `风格：${result.resolvedThemeLabel}`,
+                result.method === 'jsapi' && '官方编辑器直写',
                 result.insertedImages > 0 && `已自动插入 ${result.insertedImages} 张配图`,
                 result.strippedMetaNotes && '已剔除内部配图备注',
               ].filter(Boolean).join('，');
@@ -470,17 +548,20 @@ export function Workspace({
               coverUrl: image,
               sourceUrl: outputSource,
               stripAuxNotes,
+              footnoteLinks,
+              macCodeBlock,
             });
             const warnText = res.warnings.length ? ` 注意：${res.warnings.join(' ')}` : '';
+            const themeNote = res.resolvedThemeLabel ? ` · 排版：${res.resolvedThemeLabel}` : '';
             setStatus(
-              `已推送成品草稿到微信公众号「草稿箱」（标题：${res.title} · 封面：${coverSourceLabel[res.coverSource] ?? res.coverSource} · 转存插图 ${res.uploadedImages} 张，未自动发布）。请刷新公众号草稿箱预览后发布。${warnText}`,
+              `已推送成品草稿到微信公众号「草稿箱」（标题：${res.title}${themeNote} · 封面：${coverSourceLabel[res.coverSource] ?? res.coverSource} · 转存插图 ${res.uploadedImages} 张，未自动发布）。请刷新公众号草稿箱预览后发布。${warnText}`,
               res.warnings.length ? 'warning' : 'success',
             );
           })}
           {action('复制公众号富文本', async () => {
             if (!output.trim()) throw new Error('请先填写稿件正文');
-            await copyWechatRichText(output, wechatTheme, draftOptions);
-            setStatus('已复制公众号排版富文本（含样式与插图），切到公众号编辑器正文区按 Ctrl+V 即可粘贴。', 'success');
+            const copied = await copyWechatRichText(output, wechatTheme, draftOptions);
+            setStatus(`已按「${copied.resolvedThemeLabel ?? '智能排版'}」复制公众号富文本（含样式、代码高亮与插图），切到公众号编辑器正文区按 Ctrl+V 即可粘贴。`, 'success');
           })}
         </div>;
       })()}

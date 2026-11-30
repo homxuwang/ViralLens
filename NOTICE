@@ -8,3 +8,7 @@ This product is developed by homxuwang and licensed under the Apache License, Ve
 Under Section 4(c) and Section 4(d) of the Apache License, Version 2.0, any redistribution
 or derivative work (secondary development) must retain this NOTICE file, the LICENSE file,
 and the original author copyright and attribution information.
+
+Third-Party Open-Source Components:
+- @wenyan-md/core (https://github.com/caol64/wenyan-core) — Licensed under the Apache License, Version 2.0.
+  Used for WeChat Official Account Markdown typesetting themes, syntax highlighting, and footnote conversion.

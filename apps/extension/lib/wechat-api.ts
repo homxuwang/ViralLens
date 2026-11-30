@@ -1,7 +1,8 @@
 import { browser } from 'wxt/browser';
 import type { Settings } from './ai';
-import type { WechatTheme } from './export';
-import { parseWechatDraft } from './wechat-publish';
+import type { ResolvedWechatTheme, WechatTheme } from './export';
+import { WECHAT_THEME_MAP } from './wechat-themes';
+import { prepareWechatDraft } from './wechat-publish';
 import { appendDebugLog, sanitizeUrlForLog } from './debug-log';
 
 const DEFAULT_WECHAT_API_BASE = 'https://api.weixin.qq.com';
@@ -28,6 +29,8 @@ export interface WechatDraftPushOptions {
   coverUrl?: string;
   sourceUrl?: string;
   stripAuxNotes?: boolean;
+  footnoteLinks?: boolean;
+  macCodeBlock?: boolean;
 }
 
 export interface WechatDraftPushResult {
@@ -35,6 +38,7 @@ export interface WechatDraftPushResult {
   title: string;
   uploadedImages: number;
   coverSource: 'local-file' | 'ai-or-url' | 'article-image' | 'default-media-id' | 'auto-card';
+  resolvedThemeLabel?: string;
   warnings: string[];
 }
 
@@ -333,13 +337,9 @@ export async function generateDefaultCoverBlob(title: string, theme: WechatTheme
       const ctx = canvas.getContext('2d');
       if (ctx) {
         const gradient = ctx.createLinearGradient(0, 0, 900, 383);
-        if (theme === 'minimal') {
-          gradient.addColorStop(0, '#18181b');
-          gradient.addColorStop(1, '#3f3f46');
-        } else {
-          gradient.addColorStop(0, '#184237');
-          gradient.addColorStop(1, '#2b6e5b');
-        }
+        const [startColor, endColor] = WECHAT_THEME_MAP[theme]?.coverGradient ?? ['#184237', '#2b6e5b'];
+        gradient.addColorStop(0, startColor);
+        gradient.addColorStop(1, endColor);
         ctx.fillStyle = gradient;
         ctx.fillRect(0, 0, 900, 383);
 
@@ -384,11 +384,13 @@ export async function pushDraftToWechatApi(
   markdown: string,
   options: WechatDraftPushOptions = {},
 ): Promise<WechatDraftPushResult> {
-  const theme = options.theme ?? 'wechat-green';
-  const payload = parseWechatDraft(markdown, theme, {
+  const theme = options.theme ?? 'auto';
+  const payload = await prepareWechatDraft(markdown, theme, {
     author: settings.wechatAuthor,
     images: options.extraImages,
     stripAuxNotes: options.stripAuxNotes,
+    footnoteLinks: options.footnoteLinks,
+    macCodeBlock: options.macCodeBlock,
   });
   const warnings: string[] = [];
   if (payload.titleTruncated) warnings.push('标题超过 64 字上限，已自动截取前 64 字。');
@@ -406,7 +408,8 @@ export async function pushDraftToWechatApi(
       const fetched = await fetchImageBlob(imgUrl, `img_${uploadedImages + 1}`);
       const wxUrl = await uploadWechatBodyImage(base, token, fetched.blob, fetched.filename);
       if (!firstArticleImageBlob) firstArticleImageBlob = fetched;
-      finalHtml = finalHtml.split(imgUrl).join(wxUrl);
+      const escapedUrl = imgUrl.replace(/&/g, '&amp;');
+      finalHtml = finalHtml.split(escapedUrl).join(wxUrl).split(imgUrl).join(wxUrl);
       uploadedImages++;
     } catch (err) {
       const reason = err instanceof Error ? err.message : '拉取或转存失败';
@@ -453,7 +456,8 @@ export async function pushDraftToWechatApi(
   }
 
   if (!thumbMediaId) {
-    const autoCover = await generateDefaultCoverBlob(payload.title, theme);
+    const coverTheme: ResolvedWechatTheme = payload.resolvedTheme ?? (theme === 'auto' ? 'wechat-green' : theme);
+    const autoCover = await generateDefaultCoverBlob(payload.title, coverTheme);
     thumbMediaId = await uploadWechatCoverMaterial(base, token, autoCover, 'cover.png');
     coverSource = 'auto-card';
   }
@@ -497,6 +501,7 @@ export async function pushDraftToWechatApi(
     title: payload.title,
     uploadedImages,
     coverSource,
+    resolvedThemeLabel: payload.resolvedThemeLabel,
     warnings,
   };
 }

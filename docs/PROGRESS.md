@@ -1,5 +1,12 @@
 # 开发进度
 
+## 2026-11-30 集成开源「文颜」公众号智能排版引擎（`@wenyan-md/core`）
+
+- **复用 GitHub 开源排版引擎**：集成 Apache-2.0 协议的开源公众号排版核心库 [`caol64/wenyan-core`](https://github.com/caol64/wenyan-core)（`@wenyan-md/core`），新增 `apps/extension/lib/wechat-formatter.ts`，并在根目录 `NOTICE` 与 `docs/WECHAT_PUBLISHING.md` 补充开源署名与技术说明；在 `apps/extension/wxt.config.ts` 中通过轻量空桩屏蔽未使用的可选 `mermaid` 依赖以控制扩展体积。
+- **10 套公众号主题 + 智能自动匹配**：完整内置文颜 8 套主题（物理猫·薄荷、青金商务、少数派杂志、橙心暖意、彩虹清新、玉米暖黄、紫韵优雅、经典默认）与 ViralLens 2 套经典主题（深绿质感、极简黑白），并默认启用「智能自动匹配（推荐）」，按文章题材特征（代码块/开源技术、工具评测、商业洞察、攻略清单、设计随笔、人物观点）自动挑选最搭主题并展示匹配理由；支持 GFM 表格、Mac 风格代码高亮、外链自动转文末脚注（防止公众号吞链）与 MathJax 数学公式转 SVG，同时保留微信 2026 `plugin_spec.html` 规范清洗与 XSS 防护。
+- **AI 智能精排 + 实时排版预览**：在 `apps/extension/lib/prompts.ts` 新增 `wechatFormat` 提示词并在「我的内容」审核区新增「AI 智能精排（自动整理小标题 / 金句 / 短段）」按钮与可展开的「实时排版预览」卡片；同步修复 `apps/extension/lib/wechat-api.ts` 转存含 `&` 查询参数的外链图片（如 X 配图）时同步替换 HTML 转义后的 `&amp;` 地址，使官方草稿箱 API 与编辑页 JSAPI 双路线共享同一套开源排版效果。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、82 项 Vitest 单测（12 文件）与 `pnpm zip` 均通过；待真实公众号草稿箱推送与编辑页填充端到端实测确认。
+
 ## 2026-11-29 开源协议、作者署名、用户隐私授权与公众号跨 Tab 填充
 
 - **开源协议与署名要求**：新增根目录 `LICENSE`（Apache License 2.0）与 `NOTICE`，明确规定任何二次开发或再分发必须保留原作者 `homxuwang` 署名及许可声明；在根目录、扩展与 Worker 的 `package.json` 及 `apps/extension/wxt.config.ts`（`homepage_url`）补齐 GitHub 开源地址与作者元数据。

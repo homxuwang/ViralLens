@@ -1,6 +1,17 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'wxt';
+
+const mermaidStubPath = fileURLToPath(new URL('./lib/empty-mermaid-stub.ts', import.meta.url));
+
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
+  vite: () => ({
+    resolve: {
+      alias: {
+        mermaid: mermaidStubPath,
+      },
+    },
+  }),
   zip: { name: 'virallens' },
   manifest: {
     name: 'ViralLens', version: '0.1.0',

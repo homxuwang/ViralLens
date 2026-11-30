@@ -10,7 +10,19 @@ function safeHttpUrl(raw: string): string | null {
   }
 }
 
-export type WechatTheme = 'wechat-green' | 'minimal';
+export type ResolvedWechatTheme =
+  | 'wechat-green'
+  | 'minimal'
+  | 'default'
+  | 'phycat'
+  | 'lapis'
+  | 'pie'
+  | 'orangeheart'
+  | 'rainbow'
+  | 'maize'
+  | 'purple';
+
+export type WechatTheme = 'auto' | ResolvedWechatTheme;
 
 interface ThemePalette {
   accent: string;
@@ -22,7 +34,7 @@ interface ThemePalette {
   h2Border: string;
 }
 
-const PALETTES: Record<WechatTheme, ThemePalette> = {
+const PALETTES: Record<ResolvedWechatTheme, ThemePalette> = {
   'wechat-green': {
     accent: '#225d4d',
     text: '#283d35',
@@ -40,6 +52,78 @@ const PALETTES: Record<WechatTheme, ThemePalette> = {
     codeBg: '#f3f4f6',
     hrColor: '#e5e7eb',
     h2Border: 'border-bottom:1px solid #e5e7eb;padding-bottom:6px;color:#111827;',
+  },
+  default: {
+    accent: '#07c160',
+    text: '#2c3e50',
+    quoteBg: '#f7f8fa',
+    quoteText: '#555555',
+    codeBg: '#f5f6f8',
+    hrColor: '#e5e7eb',
+    h2Border: 'border-left:4px solid #07c160;padding-left:10px;color:#1f2937;',
+  },
+  phycat: {
+    accent: '#0f9d78',
+    text: '#22332d',
+    quoteBg: '#effaf6',
+    quoteText: '#2f5a4c',
+    codeBg: '#f2f7f5',
+    hrColor: '#cde8df',
+    h2Border: 'border-left:4px solid #0f9d78;padding-left:10px;color:#0b7a5d;',
+  },
+  lapis: {
+    accent: '#2b5ea8',
+    text: '#243040',
+    quoteBg: '#f2f6fc',
+    quoteText: '#415570',
+    codeBg: '#f3f6fa',
+    hrColor: '#d7e2f1',
+    h2Border: 'border-left:4px solid #2b5ea8;padding-left:10px;color:#1e4782;',
+  },
+  pie: {
+    accent: '#d9483b',
+    text: '#262626',
+    quoteBg: '#fdf4f3',
+    quoteText: '#593734',
+    codeBg: '#f6f6f6',
+    hrColor: '#f0d8d5',
+    h2Border: 'border-left:4px solid #d9483b;padding-left:10px;color:#b83227;',
+  },
+  orangeheart: {
+    accent: '#ef7060',
+    text: '#2b2b2b',
+    quoteBg: '#fff5f2',
+    quoteText: '#664038',
+    codeBg: '#faf4f2',
+    hrColor: '#f7d8cf',
+    h2Border: 'border-left:4px solid #ef7060;padding-left:10px;color:#d65242;',
+  },
+  rainbow: {
+    accent: '#2563eb',
+    text: '#27303f',
+    quoteBg: '#f0f7ff',
+    quoteText: '#3b4e6b',
+    codeBg: '#f4f6fb',
+    hrColor: '#dbe7fa',
+    h2Border: 'border-left:4px solid #2563eb;padding-left:10px;color:#1d4ed8;',
+  },
+  maize: {
+    accent: '#c2820a',
+    text: '#332c22',
+    quoteBg: '#fdf9ee',
+    quoteText: '#635334',
+    codeBg: '#f9f6ec',
+    hrColor: '#efe2be',
+    h2Border: 'border-left:4px solid #c2820a;padding-left:10px;color:#9a6507;',
+  },
+  purple: {
+    accent: '#7c5cbf',
+    text: '#2d2638',
+    quoteBg: '#f7f3fc',
+    quoteText: '#524469',
+    codeBg: '#f5f2f9',
+    hrColor: '#e3d8f3',
+    h2Border: 'border-left:4px solid #7c5cbf;padding-left:10px;color:#5e4299;',
   },
 };
 
@@ -173,7 +257,8 @@ function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHea
 }
 
 export function toWechatHtml(markdown: string, theme: WechatTheme = 'wechat-green'): string {
-  const palette = PALETTES[theme];
+  const resolved: ResolvedWechatTheme = theme === 'auto' ? 'wechat-green' : theme;
+  const palette = PALETTES[resolved] ?? PALETTES['wechat-green'];
   const inner = renderMarkdownBlocks(markdown, palette, true);
   // Follow WeChat MP official plugin_spec (2026-08): omit custom font-family so iOS/Android use the native font stack.
   return `<section style="font-size:15px;line-height:1.85;color:${palette.text}">${inner}</section>`;

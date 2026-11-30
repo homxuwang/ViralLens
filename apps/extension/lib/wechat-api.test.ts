@@ -189,4 +189,28 @@ describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿�
     // Must NEVER send raw unsupported WebP bytes to WeChat media/uploadimg!
     expect(fetchMock.mock.calls.some(c => String(c[0]).includes('/cgi-bin/media/uploadimg'))).toBe(false);
   });
+
+  it('转存含 & 查询参数的外链图片（如 X 配图）时同步替换 HTML 转义后的 &amp; 地址', async () => {
+    const xImg = 'https://pbs.twimg.com/media/demo?format=png&name=large';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-4', expires_in: 7200 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'Content-Type': 'image/png' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://mmbiz.qpic.cn/mmbiz_png/x_img/0' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'thumb-x-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-x-1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushDraftToWechatApi(baseSettings, '# AI 开源工具评测\n\n```ts\nconst a = 1;\n```\n\n正文段落。', {
+      theme: 'auto',
+      extraImages: [xImg],
+    });
+    expect(res.mediaId).toBe('draft-x-1');
+    expect(res.uploadedImages).toBe(1);
+    expect(res.resolvedThemeLabel).toContain('物理猫');
+    const draftBody = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body)) as {
+      articles: { content: string }[];
+    };
+    expect(draftBody.articles[0]!.content).toContain('https://mmbiz.qpic.cn/mmbiz_png/x_img/0');
+    expect(draftBody.articles[0]!.content).not.toContain('pbs.twimg.com');
+  });
 });

@@ -32,15 +32,19 @@
 
 ---
 
-## 二、微信公众平台编辑器插件 HTML/CSS 与深色模式规范（2026-08）
+## 二、开源「文颜」排版引擎集成（`@wenyan-md/core`）与微信 2026 规范对齐
 
-- 官方文档：`https://developers.weixin.qq.com/doc/subscription/guide/product/plugin_spec.html`
+- 开源引擎：[`caol64/wenyan-core`](https://github.com/caol64/wenyan-core)（npm 包 `@wenyan-md/core`，Apache-2.0 协议，与 ViralLens 协议完全兼容），已在 `apps/extension/lib/wechat-formatter.ts` 完成集成：
+  1. **10 套公众号主题 + 智能自动匹配**：完整内置文颜 8 套高颜值主题（物理猫·薄荷、青金商务、少数派杂志、橙心暖意、彩虹清新、玉米暖黄、紫韵优雅、经典默认）与 ViralLens 2 套经典主题（深绿质感、极简黑白），并支持默认「智能自动匹配（推荐）」按题材特征自动挑选最搭主题。
+  2. **公众号专项增强**：支持完整 GFM 表格、Mac 风格代码块与 `highlight.js` 语法高亮、外链自动转文末脚注（防止公众号吞掉外部链接）、MathJax 数学公式转 SVG，并在「我的内容」审核区提供**实时排版预览**与**一键「AI 智能精排」**（仅优化小标题、金句引用、列表与短段结构，不改动原文事实）。
+  3. **轻量化打包**：在 `wxt.config.ts` 中对未启用的可选 `mermaid` 依赖做了空桩替换，避免扩展体积膨胀。
+- 官方规范文档：`https://developers.weixin.qq.com/doc/subscription/guide/product/plugin_spec.html`
 - 官方校验工具：`https://github.com/wechatjs/verify-article-structure-spec`
-- ViralLens 在 `apps/extension/lib/export.ts`（`toWechatHtml`）中已对齐以下核心规则：
-  1. **不自定义 `font-family`**：遵循微信默认字体栈，避免 iOS 17+ 端字号与字距不一致。
+- ViralLens 在 `apps/extension/lib/wechat-formatter.ts` 与 `apps/extension/lib/export.ts` 中对最终 HTML 执行二次清洗，严格对齐微信 2026 规范与安全边界：
+  1. **不自定义正文 `font-family`**：自动剔除非代码元素的自定义 `font-family`，遵循微信默认字体栈，避免 iOS 17+ 端字号与字距不一致。
   2. **不使用固定像素宽度与 `!important`**：所有容器与图片自适应宽度（`max-width:100%;height:auto`），保障移动端不溢出、深色模式可正常反色。
   3. **代码块移动端不截断**：`<pre>` 显式设置 `white-space:pre-wrap;word-break:break-word;overflow-x:auto`，且普通段落绝不使用 `<pre>`。
-  4. **低嵌套与干净行内结构**：避免超过 10 层同标签嵌套，不使用 `text-align: start/end`，不使用文字渐变背景与 `opacity: 0` 叠图。
+  4. **XSS 安全清洗**：统一剥离 `<script>`、`<iframe>`、内联事件属性与 `javascript:` 非法链接。
 
 ---
 

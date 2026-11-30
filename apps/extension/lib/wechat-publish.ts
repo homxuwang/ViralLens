@@ -1,6 +1,9 @@
 import { browser } from 'wxt/browser';
-import { toWechatHtml, type WechatTheme } from './export';
+import { toWechatHtml, type ResolvedWechatTheme, type WechatTheme } from './export';
+import { WECHAT_THEME_CATALOG, WECHAT_THEME_MAP } from './wechat-themes';
 import { appendDebugLog } from './debug-log';
+
+export { WECHAT_THEME_CATALOG, WECHAT_THEME_MAP };
 
 export interface WechatPublishPayload {
   title: string;
@@ -14,6 +17,10 @@ export interface WechatPublishPayload {
   coverUrl: string;
   insertedImages: number;
   strippedMetaNotes: boolean;
+  resolvedTheme?: ResolvedWechatTheme;
+  resolvedThemeLabel?: string;
+  resolvedThemeReason?: string;
+  formatterEngine?: 'wenyan' | 'fallback';
 }
 
 export interface WechatDraftOptions {
@@ -21,6 +28,8 @@ export interface WechatDraftOptions {
   images?: string[];
   coverUrl?: string;
   stripAuxNotes?: boolean;
+  footnoteLinks?: boolean;
+  macCodeBlock?: boolean;
 }
 
 export interface WechatEditorTab {
@@ -41,10 +50,9 @@ export interface WechatFillResult {
   warnings: string[];
 }
 
-export const WECHAT_THEME_LABELS: Record<WechatTheme, string> = {
-  'wechat-green': '深绿质感',
-  minimal: '极简黑白',
-};
+export const WECHAT_THEME_LABELS: Record<WechatTheme, string> = Object.fromEntries(
+  WECHAT_THEME_CATALOG.map(item => [item.id, item.label]),
+) as Record<WechatTheme, string>;
 
 export function isWechatEditorUrl(raw: string): boolean {
   try {
@@ -270,6 +278,28 @@ export function parseWechatDraft(
     coverUrl,
     insertedImages,
     strippedMetaNotes: auxResult.stripped,
+  };
+}
+
+export async function prepareWechatDraft(
+  markdown: string,
+  theme: WechatTheme = 'auto',
+  options: WechatDraftOptions = {},
+): Promise<WechatPublishPayload> {
+  const base = parseWechatDraft(markdown, theme, options);
+  const { renderWechatArticleHtml } = await import('./wechat-formatter');
+  const rendered = await renderWechatArticleHtml(base.bodyMarkdown, {
+    theme,
+    footnoteLinks: options.footnoteLinks ?? true,
+    macCodeBlock: options.macCodeBlock ?? true,
+  });
+  return {
+    ...base,
+    bodyHtml: rendered.html,
+    resolvedTheme: rendered.resolvedTheme,
+    resolvedThemeLabel: rendered.resolvedThemeLabel,
+    resolvedThemeReason: rendered.resolvedThemeReason,
+    formatterEngine: rendered.engine,
   };
 }
 
@@ -987,10 +1017,10 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
 
 export async function copyWechatRichText(
   markdown: string,
-  theme: WechatTheme = 'wechat-green',
+  theme: WechatTheme = 'auto',
   options: WechatDraftOptions = {},
-): Promise<void> {
-  const payload = parseWechatDraft(markdown, theme, options);
+): Promise<WechatPublishPayload> {
+  const payload = await prepareWechatDraft(markdown, theme, options);
   if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     try {
       await navigator.clipboard.write([
@@ -999,12 +1029,13 @@ export async function copyWechatRichText(
           'text/plain': new Blob([payload.bodyText], { type: 'text/plain' }),
         }),
       ]);
-      return;
+      return payload;
     } catch {
       // Fall back to plain text clipboard copy.
     }
   }
   await navigator.clipboard.writeText(`${payload.title}\n\n${payload.bodyText}`);
+  return payload;
 }
 
 async function probeWechatTabs(tabs: { id?: number; active?: boolean; url?: string; windowId?: number }[]): Promise<WechatEditorTab[]> {
@@ -1257,10 +1288,10 @@ async function fillWechatEditorViaJsApiInMainWorld(payload: WechatPublishPayload
 export async function fillWechatEditorTab(
   tabId: number,
   markdown: string,
-  theme: WechatTheme = 'wechat-green',
+  theme: WechatTheme = 'auto',
   options: WechatDraftOptions = {},
-): Promise<WechatFillResult & { copiedFallback: boolean; insertedImages: number; strippedMetaNotes: boolean }> {
-  const payload = parseWechatDraft(markdown, theme, options);
+): Promise<WechatFillResult & { copiedFallback: boolean; insertedImages: number; strippedMetaNotes: boolean; resolvedThemeLabel?: string }> {
+  const payload = await prepareWechatDraft(markdown, theme, options);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let result: WechatFillResult | null = null;
   let transportError = '';
@@ -1336,7 +1367,7 @@ export async function fillWechatEditorTab(
     void appendDebugLog({
       level: result.filledBody ? 'info' : 'warn',
       scope: 'wechat-editor',
-      summary: `填充公众号编辑页成功 (method=${result.method}, title=${result.filledTitle}, body=${result.filledBody}, cover=${Boolean(result.filledCover)})`,
+      summary: `填充公众号编辑页成功 (method=${result.method}, theme=${payload.resolvedTheme ?? theme}, engine=${payload.formatterEngine ?? 'fallback'}, title=${result.filledTitle}, body=${result.filledBody}, cover=${Boolean(result.filledCover)})`,
       detail: result.warnings.join(' ') || undefined,
     });
     await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
@@ -1345,6 +1376,7 @@ export async function fillWechatEditorTab(
       copiedFallback,
       insertedImages: payload.insertedImages,
       strippedMetaNotes: payload.strippedMetaNotes,
+      resolvedThemeLabel: payload.resolvedThemeLabel,
     };
   }
 
@@ -1370,6 +1402,7 @@ export async function fillWechatEditorTab(
     copiedFallback,
     insertedImages: payload.insertedImages,
     strippedMetaNotes: payload.strippedMetaNotes,
+    resolvedThemeLabel: payload.resolvedThemeLabel,
     warnings,
   };
 }
