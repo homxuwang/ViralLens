@@ -19,7 +19,8 @@
   - 在 `apps/extension/lib/wechat-publish.ts` 优先通过 Chrome MV3 `scripting.executeScript({ world: 'MAIN' })` 调用微信官方 `window.__MP_Editor_JSAPI__`（`mp_editor_get_isready` → `mp_editor_set_content` → 可选 `mp_editor_change_cover`），原生写入富文本正文并同步 ProseMirror 状态与 `正文字数`，免开发者权限即可供个人号/未认证号使用；旧版编辑器或异常时自动回退至分离 DOM/粘贴注入与富文本剪贴板。
   - 在 `apps/extension/lib/export.ts` 对齐微信 2026 编辑器插件开发规范：去除自定义 `font-family` 以兼容 iOS 17+ 微信默认字体栈，并为 `<pre>` 代码块开启移动端安全换行（`white-space:pre-wrap;word-break:break-word`）。
 - **AI 设置界面口语化与按模式精简展示**：将晦涩的「BYOK 真实模式 / SaaS 真实模式」改为普通用户一眼易懂的「自填模型 Key（个人推荐 · 直连大模型）」与「连接云端服务（团队 / 托管账号）」，选中对应方式时仅展开所需输入框，并将可选生图模型折叠收纳；同步口语化新手引导、隐私说明与错误提示文案。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、73 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
+- **修复一键直推公众号草稿箱报 `This function must be called during a user gesture`**：在 `apps/extension/lib/wechat-api.ts` 与 `apps/extension/lib/ai.ts` 申请域名权限前先检查 `browser.permissions.contains`（已授权直接跳过 `permissions.request`），并在 `apps/extension/components/App.tsx` 点击按钮时先完成公众号域名授权再调用耗时的 LLM 生成，彻底避免异步耗时后点击手势过期导致报错。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、74 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 

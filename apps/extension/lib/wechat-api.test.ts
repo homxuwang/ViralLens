@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { storageGet, storageSet, storageRemove, requestPermission } = vi.hoisted(() => ({
+const { storageGet, storageSet, storageRemove, containsPermission, requestPermission } = vi.hoisted(() => ({
   storageGet: vi.fn(),
   storageSet: vi.fn(),
   storageRemove: vi.fn(),
+  containsPermission: vi.fn(),
   requestPermission: vi.fn(),
 }));
 
@@ -18,12 +19,14 @@ vi.mock('wxt/browser', () => ({
       },
     },
     permissions: {
+      contains: containsPermission,
       request: requestPermission,
     },
   },
 }));
 
 import {
+  authorizeWechatApi,
   formatWechatApiError,
   getWechatStableToken,
   pushDraftToWechatApi,
@@ -43,10 +46,22 @@ beforeEach(() => {
   storageGet.mockResolvedValue({});
   storageSet.mockResolvedValue(undefined);
   storageRemove.mockResolvedValue(undefined);
+  containsPermission.mockResolvedValue(false);
   requestPermission.mockResolvedValue(true);
 });
 
 describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿箱推送）', () => {
+  it('已授予公众号域名权限时跳过 permissions.request，避免异步调用后触发 user gesture 报错', async () => {
+    containsPermission.mockResolvedValueOnce(true);
+    await authorizeWechatApi({ wechatApiProxy: '' });
+    expect(containsPermission).toHaveBeenCalledWith({ origins: ['https://api.weixin.qq.com/*'] });
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    containsPermission.mockResolvedValueOnce(false);
+    await authorizeWechatApi({ wechatApiProxy: '' });
+    expect(requestPermission).toHaveBeenCalledWith({ origins: ['https://api.weixin.qq.com/*'] });
+  });
+
   it('把常见微信错误码翻译为可执行的中文提示（含 40164 IP 白名单提取）', () => {
     const ipErr = formatWechatApiError(40164, 'invalid ip 203.0.113.45 ipv6 ::ffff:203.0.113.45, not in whitelist');
     expect(ipErr).toContain('203.0.113.45');

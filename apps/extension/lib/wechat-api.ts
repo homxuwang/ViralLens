@@ -60,7 +60,12 @@ export function resolveWechatApiBase(proxy?: string): string {
 export async function authorizeWechatApi(settings: Pick<Settings, 'wechatApiProxy'>): Promise<void> {
   const base = resolveWechatApiBase(settings.wechatApiProxy);
   const origin = new URL(base).origin;
-  const granted = await browser.permissions.request({ origins: [`${origin}/*`] });
+  const origins = [`${origin}/*`];
+  if (typeof browser.permissions?.contains === 'function') {
+    const alreadyGranted = await browser.permissions.contains({ origins }).catch(() => false);
+    if (alreadyGranted) return;
+  }
+  const granted = await browser.permissions.request({ origins });
   if (!granted) {
     throw new Error(`未授予公众号接口域名访问权限（${origin}）`);
   }

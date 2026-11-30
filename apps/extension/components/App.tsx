@@ -69,6 +69,7 @@ export function App() {
   const [tourStep, setTourStep] = useState(0);
   const [notice, setNotice] = useState<NoticeItem | null>(null);
   const [wechatApiReady, setWechatApiReady] = useState(false);
+  const [wechatApiProxy, setWechatApiProxy] = useState('');
 
   const consentGranted = consent ? isConsentCurrent(consent) : false;
 
@@ -146,7 +147,9 @@ export function App() {
     if (!consentGranted) return;
     void refresh();
     void scanWechatTabs();
-    void loadSettings().then(s => setWechatApiReady(hasWechatApiConfig(s))).catch(() => setWechatApiReady(false));
+    void loadSettings()
+      .then(s => { setWechatApiReady(hasWechatApiConfig(s)); setWechatApiProxy(s.wechatApiProxy); })
+      .catch(() => { setWechatApiReady(false); setWechatApiProxy(''); });
     void loadOnboarding()
       .then(state => {
         if (shouldShowOnboarding(state)) {
@@ -159,7 +162,9 @@ export function App() {
 
   useEffect(() => {
     if (!consentGranted || section !== 0) return;
-    void loadSettings().then(s => setWechatApiReady(hasWechatApiConfig(s))).catch(() => setWechatApiReady(false));
+    void loadSettings()
+      .then(s => { setWechatApiReady(hasWechatApiConfig(s)); setWechatApiProxy(s.wechatApiProxy); })
+      .catch(() => { setWechatApiReady(false); setWechatApiProxy(''); });
   }, [consentGranted, section]);
 
   async function handleAcceptConsent() {
@@ -223,6 +228,10 @@ export function App() {
       'loading',
     );
     try {
+      // Request optional host permission immediately during the active click user gesture (before slow LLM calls).
+      if (mode === 'push-api') {
+        await authorizeWechatApi({ wechatApiProxy });
+      }
       const id = await quickRewrite(page.url, {
         action: quickAction,
         target: targetPlatform,
@@ -259,7 +268,6 @@ export function App() {
         }
       } else if (saved && mode === 'push-api') {
         const settings = await loadSettings();
-        await authorizeWechatApi(settings);
         const res = await pushDraftToWechatApi(settings, saved.body, {
           theme: wechatTheme,
           extraImages: saved.original?.images ?? [],

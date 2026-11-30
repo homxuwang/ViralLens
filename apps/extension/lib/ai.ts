@@ -16,7 +16,12 @@ export async function storeSettings(settings: Settings) { await browser.storage.
 async function requestPermission(endpoint: string) {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1') throw new Error('接口必须使用 HTTPS（本机代理除外）');
-  if (!(await browser.permissions.request({ origins: [`${url.origin}/*`] }))) throw new Error('未授予接口访问权限');
+  const origins = [`${url.origin}/*`];
+  if (typeof browser.permissions?.contains === 'function') {
+    const alreadyGranted = await browser.permissions.contains({ origins }).catch(() => false);
+    if (alreadyGranted) return;
+  }
+  if (!(await browser.permissions.request({ origins }))) throw new Error('未授予接口访问权限');
 }
 export async function authorize(settings: Settings, image = false) {
   await requestPermission(settings.mode === 'saas' ? settings.workerUrl : image ? settings.imageEndpoint : settings.endpoint);
