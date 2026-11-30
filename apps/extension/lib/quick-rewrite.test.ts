@@ -95,9 +95,26 @@ it('根据目标平台和改写程度构建不同提示词并包含去 AI 味约
 
   expect(formatQuickRecordLabel({ action: 'summarize', target: 'xiaohongshu', level: 'deep' })).toBe('小红书总结 · 深度提炼');
   expect(canQuickTransformUrl('https://mp.weixin.qq.com/s/abc')).toBe(true);
+  expect(canQuickTransformUrl('https://github.com/homxuwang/ViralLens')).toBe(true);
   expect(canQuickTransformUrl('https://blog.example.com/article')).toBe(true);
   expect(canQuickTransformUrl('https://www.xiaohongshu.com/user/profile/123')).toBe(false);
   expect(canQuickTransformUrl('https://x.com/explore')).toBe(false);
+  expect(canQuickTransformUrl('https://github.com/trending')).toBe(false);
+
+  const ghWechat = buildQuickTransformPrompt(
+    { ...post, platform: 'github', sourceUrl: 'https://github.com/homxuwang/ViralLens', title: 'homxuwang/ViralLens' },
+    { action: 'rewrite', target: 'wechat', level: 'medium' },
+  );
+  expect(ghWechat).toContain('GitHub 开源项目整理为微信公众号推荐文章');
+  expect(ghWechat).toContain('摘要：...');
+  expect(ghWechat).toContain('去 AI 味');
+
+  const ghXhs = buildQuickTransformPrompt(
+    { ...post, platform: 'github', sourceUrl: 'https://github.com/homxuwang/ViralLens', title: 'homxuwang/ViralLens' },
+    { action: 'rewrite', target: 'xiaohongshu', level: 'light' },
+  );
+  expect(ghXhs).toContain('GitHub 开源项目整理为小红书推荐笔记');
+  expect(ghXhs).toContain('严禁满屏 emoji');
 });
 
 it('当前标签页换帖后不发送素材', async () => {

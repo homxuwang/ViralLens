@@ -25,8 +25,8 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     id: 'page-card',
     section: 0,
     selector: '[data-tour="page-card"]',
-    title: '第 2 步：识别当前要复刻的热帖或网页',
-    description: '打开任意 X 帖子、小红书笔记、公众号文章或普通网页，点击「刷新识别」确认读取成功。如果网页是在安装插件前打开的，先按 F5 刷新原网页再识别。',
+    title: '第 2 步：识别当前要复刻的热帖、网页或开源项目',
+    description: '打开任意 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或普通网页，点击「刷新识别」确认读取成功。如果网页是在安装插件前打开的，先按 F5 刷新原网页再识别。',
   },
   {
     id: 'transform-controls',

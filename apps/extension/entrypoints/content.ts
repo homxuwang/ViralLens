@@ -3,7 +3,7 @@ import { browser } from 'wxt/browser';
 import { extractPage } from '../extractors';
 import { fillWechatEditorInDocument, readWechatEditorContext, type WechatPublishPayload } from '../lib/wechat-publish';
 export default defineContentScript({
-  matches: ['https://www.xiaohongshu.com/*', 'https://mp.weixin.qq.com/*', 'https://x.com/*', 'https://www.x.com/*', 'https://twitter.com/*', 'https://www.twitter.com/*'],
+  matches: ['https://www.xiaohongshu.com/*', 'https://mp.weixin.qq.com/*', 'https://x.com/*', 'https://www.x.com/*', 'https://twitter.com/*', 'https://www.twitter.com/*', 'https://github.com/*'],
   main() {
     browser.runtime.onMessage.addListener((message, sender, respond) => {
       if (sender.id !== browser.runtime.id) return;

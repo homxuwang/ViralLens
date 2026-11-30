@@ -1,4 +1,4 @@
-import { classifyPage, isKnownPlatformHost, isReadableWebUrl, xPostId } from '../lib/page-context';
+import { classifyPage, githubRepoSlug, isKnownPlatformHost, isReadableWebUrl, xPostId } from '../lib/page-context';
 import type { ExtractResult, NoteContent } from '../lib/models';
 export interface PlatformExtractor {
   canHandle(url: string): boolean;
@@ -106,6 +106,106 @@ class XPostExtractor implements PlatformExtractor {
     return { url, author: item.author, avatar: null, bio: null, notes: [item], warnings: ['已读取当前帖子可见正文。长帖请先展开全文。'] };
   }
 }
+const BADGE_URL_PATTERN = /(?:img\.shields\.io|badgen\.net|badge\.fury\.io|codecov\.io|coveralls\.io|travis-ci\.|circleci\.com|\/actions\/workflows\/[^/]+\/badge\.svg|\/badge\.svg(?:\?|$))/i;
+
+function readableReadme(container: Element | null): string {
+  if (!container) return '';
+  const blocks = Array.from(container.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre'))
+    .filter(el => !el.closest('pre') || el.tagName === 'PRE')
+    .filter(el => el.tagName === 'PRE' || !el.querySelector('p, li, blockquote, pre, h1, h2, h3, h4'))
+    .map(el => {
+      if (el.tagName === 'PRE') {
+        const code = el.textContent?.trim() ?? '';
+        return code ? `\`\`\`\n${code.slice(0, 600)}\n\`\`\`` : '';
+      }
+      const raw = el.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      if (!raw) return '';
+      if (/^H[1-4]$/.test(el.tagName)) return `${'#'.repeat(Number(el.tagName[1]))} ${raw}`;
+      return raw;
+    })
+    .filter(Boolean);
+  if (blocks.length) return blocks.join('\n\n').slice(0, 16000);
+  return (container.textContent?.replace(/\n{3,}/g, '\n\n').trim() ?? '').slice(0, 16000);
+}
+
+export class GitHubRepoExtractor implements PlatformExtractor {
+  canHandle(url: string) { return Boolean(githubRepoSlug(url)); }
+
+  extractCurrentPage(doc: Document, url: string): ExtractResult {
+    const slug = githubRepoSlug(url)!;
+    const owner = slug.split('/')[0] ?? null;
+    const repoUrl = `https://github.com/${slug}`;
+    const about = text(doc, '.BorderGrid-cell p.f4, p.f4.my-3')
+      ?? doc.querySelector('meta[name="description"]')?.getAttribute('content')?.trim()
+      ?? null;
+    const starEl = doc.querySelector('#repo-stars-counter-star, a[href$="/stargazers"] strong, a[href$="/stargazers"] .Counter');
+    const starRaw = starEl?.getAttribute('title') || starEl?.textContent || null;
+    const stars = parseMetric(starRaw);
+    const forkEl = doc.querySelector('#repo-network-counter, a[href$="/forks"] strong, a[href$="/forks"] .Counter');
+    const forkRaw = forkEl?.getAttribute('title') || forkEl?.textContent || null;
+    const forks = parseMetric(forkRaw);
+    const topics = [...new Set(Array.from(doc.querySelectorAll('.topic-tag, a[data-octo-click="topic_click"]')).map(el => el.textContent?.trim() ?? '').filter(Boolean))];
+    const license = text(doc, '.BorderGrid a[href*="LICENSE"], .BorderGrid a[href*="license"], [data-analytics-event*="license"]');
+    const languages = [...new Set(
+      Array.from(doc.querySelectorAll('.BorderGrid a[href*="/search?l="] span.color-fg-default, .BorderGrid .text-bold.mr-1'))
+        .map(el => el.textContent?.trim() ?? '')
+        .filter(Boolean),
+    )].slice(0, 5);
+
+    const readmeEl = doc.querySelector('#readme article.markdown-body, article.markdown-body');
+    const readmeText = readableReadme(readmeEl);
+    const images = readmeEl
+      ? [...new Set(
+          Array.from(readmeEl.querySelectorAll('img'))
+            .map(img => safeUrl(img.getAttribute('data-canonical-src') || img.getAttribute('src'), url))
+            .filter((href): href is string => Boolean(href))
+            .filter(href => !BADGE_URL_PATTERN.test(href)),
+        )].slice(0, 9)
+      : [];
+
+    const metaLines = [
+      `项目名称：${slug}`,
+      `开源地址：${repoUrl}`,
+      about ? `项目简介：${about}` : '',
+      stars !== null ? `GitHub Stars：${stars}` : '',
+      forks !== null ? `Forks：${forks}` : '',
+      license ? `开源协议：${license}` : '',
+      languages.length ? `主要技术栈：${languages.join(' / ')}` : '',
+      topics.length ? `项目标签：${topics.join(', ')}` : '',
+    ].filter(Boolean).join('\n');
+
+    const content = [metaLines, readmeText ? `README 节选：\n${readmeText}` : ''].filter(Boolean).join('\n\n');
+    const item: NoteContent = {
+      id: `github:${slug}`,
+      platform: 'github',
+      sourceUrl: repoUrl,
+      author: owner,
+      title: slug,
+      content,
+      noteType: 'article',
+      images,
+      video: null,
+      tags: topics,
+      publishedAt: doc.querySelector('relative-time')?.getAttribute('datetime') ?? null,
+      metrics: { likes: stars, collects: forks, comments: null, shares: null },
+      extractionMethod: 'visible-dom',
+      extractionConfidence: readmeText ? 'medium' : 'low',
+      capturedAt: new Date().toISOString(),
+    };
+
+    return {
+      url: repoUrl,
+      author: owner,
+      avatar: null,
+      bio: about,
+      notes: readmeText || about ? [item] : [],
+      warnings: readmeText
+        ? ['已提取 GitHub 仓库元数据与 README 可见内容（自动过滤徽章图标）。']
+        : ['当前页面未检测到 README 正文，请切换到仓库首页后重试，或手动粘贴 README。'],
+    };
+  }
+}
+
 export class GenericWebExtractor implements PlatformExtractor {
   canHandle(url: string) { return isReadableWebUrl(url) && !isKnownPlatformHost(url); }
 
@@ -153,10 +253,11 @@ const adapters: PlatformExtractor[] = [
   new XiaohongshuExtractor(),
   new WechatArticleExtractor(),
   new XPostExtractor(),
+  new GitHubRepoExtractor(),
   new GenericWebExtractor(),
 ];
 export function extractPage(doc: Document, url: string): ExtractResult {
   const adapter = adapters.find(a => a.canHandle(url));
-  if (!adapter) throw new Error('请打开小红书笔记、博主主页、公众号文章、X 帖子详情或可读网页。');
+  if (!adapter) throw new Error('请打开小红书笔记、博主主页、公众号文章、X 帖子详情、GitHub 开源项目或可读网页。');
   return adapter.extractCurrentPage(doc, url);
 }

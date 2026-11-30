@@ -114,9 +114,11 @@ export function Workspace({
     setSource(
       post?.platform === 'x'
         ? [post.content, post.author && `作者 ${post.author}`, `原帖 ${post.sourceUrl}`].filter(Boolean).join('\n\n')
-        : nextProfile
-          ? JSON.stringify({ creator: nextProfile, summary: summarizeSamples(merged), notes: merged }, null, 2)
-          : JSON.stringify(merged, null, 2),
+        : post?.platform === 'github'
+          ? post.content
+          : nextProfile
+            ? JSON.stringify({ creator: nextProfile, summary: summarizeSamples(merged), notes: merged }, null, 2)
+            : JSON.stringify(merged, null, 2),
     );
     setStatus(`本次采集 ${data.notes.length} 篇，去重后合计 ${merged.length} 篇。${data.warnings.join(' ')}`);
   }
@@ -221,7 +223,7 @@ export function Workspace({
       <article><h2>分析与原创创作</h2><label>目标人群、定位、风格、篇幅、选中主题等<textarea rows={4} value={requirements} onChange={e => setRequirements(e.target.value)} /></label><p className="muted">点击下方按钮会将素材和要求发送给所配置的模型提供商。请确认你有权使用这些内容。</p>
       {section === 1 ? action('分析赛道、定位与可模仿性', () => ai('research')) : <>
       {action('单篇结构与优化分析', () => ai('analyze'))}{action('原创标题和正文', () => ai('rewrite'))}{action('视频口播与分镜', () => ai('script'))}
-      {section === 3 && <>{action('X 热帖 → 公众号文章', () => ai('xToWechat'))}{action('小红书 → 公众号大纲', () => ai('outline'))}{action('小红书 → 公众号全文', () => ai('wechat'))}{action('公众号 → 不同角度选题', () => ai('topics'))}{action('选中主题 → 小红书笔记', () => ai('xhs'))}</>}
+      {section === 3 && <>{action('GitHub 开源项目 → 公众号推荐', () => ai('githubWechat'))}{action('GitHub 开源项目 → 小红书推荐', () => ai('githubXhs'))}{action('X 热帖 → 公众号文章', () => ai('xToWechat'))}{action('小红书 → 公众号大纲', () => ai('outline'))}{action('小红书 → 公众号全文', () => ai('wechat'))}{action('公众号 → 不同角度选题', () => ai('topics'))}{action('选中主题 → 小红书笔记', () => ai('xhs'))}</>}
       {action('图片 OCR / 视觉分析', async () => { const urls = notes.flatMap(n => n.images).slice(0, 4); if (!urls.length) throw new Error('请先采集包含图片的笔记'); setOutput(await generate(settings, 'vision', source, urls)); setOpenedRecord(undefined); setOutputSource(notes[0]?.sourceUrl ?? ''); setStatus('视觉模型已返回结果'); })}</>}
       {section === 3 && topics.length > 0 && <div className="topics"><p className="muted">已拆解选题（点击选中后可直接点击「选中主题 → 小红书笔记」）：</p>
         {topics.map(t => <button key={t.id} type="button" className="topic-card" aria-pressed={selectedTopicId === t.id} onClick={() => { setSelectedTopicId(t.id); setStatus(`已选中选题：${t.title}`); }}><strong>{t.title}</strong>{t.summary && <small>{t.summary}</small>}</button>)}

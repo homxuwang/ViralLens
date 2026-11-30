@@ -241,11 +241,13 @@ export function App() {
         {section === 0 ? <>
           <article data-tour="page-card"><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); void scanWechatTabs(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
           {error && <p role="alert" className="error">{error}</p>}
-          {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
+          {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号 / GitHub）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
           {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
           </article>
-          <article><h2>一键复刻 / 总结（去 AI 味）</h2>
-          <p className="muted">不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章或普通网页，按目标平台风格和改写深度一键生成并保存到本地。</p>
+          <article><h2>{context.kind === 'repo' ? 'GitHub 开源项目一键推荐（去 AI 味）' : '一键复刻 / 总结（去 AI 味）'}</h2>
+          <p className="muted">{context.kind === 'repo'
+            ? '已识别 GitHub 开源项目：将自动提取项目简介、Stars、开源协议、README 与演示截图，按目标平台整理为真实的开源推荐文章。'
+            : '不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或普通网页，按目标平台风格和改写深度一键生成并保存到本地。'}</p>
           <div data-tour="transform-controls">
             <div className="control-group"><span className="control-label">处理方式</span>
               <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
@@ -278,20 +280,20 @@ export function App() {
               <p className="muted">未检测到已打开的公众号图文编辑页。在同窗口另一标签页打开公众号编辑页后点「检测编辑页」，即可一键复刻并自动填充排版。</p>
             )}
           </div>}
-          <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder="如：面向职场新人、语气更克制、控制在 600 字内" /></label>
+          <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder={context.kind === 'repo' ? '如：侧重非程序员也能看懂、重点讲部署门槛、控制在 1000 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'} /></label>
           {canTransform ? (
             <>
               {hasWechatEditor && (
                 <button type="button" className="primary-btn" onClick={() => void transformCurrentPage(true)} disabled={!readyToTransform || rewriting}>
-                  {rewriting ? '正在复刻并填充到公众号…' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
+                  {rewriting ? '正在生成并填充到公众号…' : context.kind === 'repo' ? '一键整理开源推荐并填充到公众号编辑页' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
                 </button>
               )}
               <button type="button" className={hasWechatEditor ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage(false)} disabled={!readyToTransform || rewriting}>
-                {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
+                {rewriting ? '正在解析并生成…' : context.kind === 'repo' ? `一键整理为${TARGET_LABELS[targetPlatform]}推荐并保存` : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
               </button>
             </>
           ) : (
-            <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章或任意文章网页后点击「刷新识别」。'}</p>
+            <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」。'}</p>
           )}
           {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
         </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} />}

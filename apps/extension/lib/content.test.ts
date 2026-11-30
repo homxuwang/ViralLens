@@ -71,3 +71,41 @@ it('通用网页提取正文并过滤导航与脚本，保留段落结构', () =
   expect(result.notes[0]?.content).not.toContain('顶部导航');
   expect(result.notes[0]?.content).not.toContain('alert(1)');
 });
+
+it('提取 GitHub 开源项目元数据、README 正文并过滤徽章图标', () => {
+  document.body.innerHTML = `
+    <div class="BorderGrid">
+      <div class="BorderGrid-cell"><p class="f4 my-3">AI 社媒研究与跨平台创作插件</p></div>
+      <a href="/homxuwang/ViralLens/blob/main/LICENSE">Apache-2.0 license</a>
+      <a href="/homxuwang/ViralLens/search?l=typescript"><span class="color-fg-default">TypeScript</span></a>
+    </div>
+    <span id="repo-stars-counter-star" title="1,250">1.3k</span>
+    <span id="repo-network-counter" title="86">86</span>
+    <a class="topic-tag">chrome-extension</a>
+    <div id="readme">
+      <article class="markdown-body">
+        <h1>ViralLens</h1>
+        <p><img src="https://img.shields.io/badge/license-Apache2-blue.svg" /></p>
+        <p>本地优先的内容创作助手。</p>
+        <pre><code>pnpm install &amp;&amp; pnpm build</code></pre>
+        <p><img src="https://raw.githubusercontent.com/homxuwang/ViralLens/main/demo.png" /></p>
+      </article>
+    </div>
+  `;
+  const result = extractPage(document, 'https://github.com/homxuwang/ViralLens');
+  expect(result.notes).toHaveLength(1);
+  expect(result.notes[0]).toMatchObject({
+    id: 'github:homxuwang/ViralLens',
+    platform: 'github',
+    sourceUrl: 'https://github.com/homxuwang/ViralLens',
+    author: 'homxuwang',
+    title: 'homxuwang/ViralLens',
+  });
+  expect(result.notes[0]?.metrics.likes).toBe(1250);
+  expect(result.notes[0]?.metrics.collects).toBe(86);
+  expect(result.notes[0]?.content).toContain('AI 社媒研究与跨平台创作插件');
+  expect(result.notes[0]?.content).toContain('Apache-2.0 license');
+  expect(result.notes[0]?.content).toContain('TypeScript');
+  expect(result.notes[0]?.content).toContain('pnpm install && pnpm build');
+  expect(result.notes[0]?.images).toEqual(['https://raw.githubusercontent.com/homxuwang/ViralLens/main/demo.png']);
+});

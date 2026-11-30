@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { generate, loadSettings } from './ai';
 import { extractSchema, type NoteContent } from './models';
-import { classifyPage, isKnownPlatformHost, isReadableWebUrl, xPostId } from './page-context';
+import { classifyPage, githubRepoSlug, isKnownPlatformHost, isReadableWebUrl, xPostId } from './page-context';
 import { saveContent } from './storage';
 
 export type QuickAction = 'rewrite' | 'summarize';
@@ -53,6 +53,12 @@ const TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
   x: '目标平台形式：X（Twitter）帖子。信息量精炼时输出 1 条高密度单帖（约 280 字内）；内容较丰富时拆分为 3–6 条编号串推（1/、2/……）。首句直接抛核心信息或具体反差，短句克制、去翻译腔、不滥用感叹号和 hashtag（0–2 个或不用）。',
 };
 
+const GITHUB_TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
+  wechat: '任务：将这个 GitHub 开源项目整理为微信公众号推荐文章。输出：1 个真实克制的主标题（# 标题）、1 行摘要（摘要：...，便于自动填充公众号摘要）、开篇直接点出它解决的具体痛点、核心功能拆解、适用人群与典型场景、基于 README 的快速上手/部署要点、客观局限或使用前提（如协议/依赖），并在文末保留真实 GitHub 开源地址链接。禁用“震撼/重磅/吊打/彻底颠覆”等营销词，严禁编造未提及的 Star 数、性能跑分或安装命令。',
+  xiaohongshu: '任务：将这个 GitHub 开源项目整理为小红书推荐笔记。输出：2–3 个接地气不夸张的备选标题、口语化短段正文（一句话说清它能帮你解决什么 → 3 个最实用亮点 → 适合谁用与上手难度 → 坦诚提一句局限或门槛）、保留项目名与 GitHub 仓库路径（如 owner/repo）、末尾 3–5 个精准标签（如 #开源项目 #效率工具）及封面/配图建议（可提示截取项目 README 演示图）。严禁满屏 emoji 堆砌（全文最多 0–3 个，禁止每行开头放 emoji），严禁编造功能或命令。',
+  x: '任务：将这个 GitHub 开源项目整理为 X（Twitter）推荐帖。信息简洁时输出 1 条高密度单帖，内容较丰富时输出 3–5 条编号串推（1/、2/……）。首句直击它解决的真实痛点并给出项目名与 GitHub 链接，中间用短句交代核心能力与局限，去翻译腔、不喊口号。',
+};
+
 const LEVEL_INSTRUCTIONS: Record<QuickAction, Record<RewriteLevel, string>> = {
   rewrite: {
     light: '任务与改写程度：轻度改写。尽量忠实保留原文核心信息、论据和逻辑顺序，重点去除翻译腔、生硬句式和平台水土不服，改为自然流畅的中文表达，不大幅增删观点。',
@@ -75,9 +81,10 @@ export function buildQuickTransformPrompt(
   const target: TargetPlatform = options.target ?? 'wechat';
   const level: RewriteLevel = options.level ?? 'medium';
   const extra = options.extraNote?.trim();
+  const isGithub = post.platform === 'github';
 
   return [
-    TARGET_INSTRUCTIONS[target],
+    isGithub ? GITHUB_TARGET_INSTRUCTIONS[target] : TARGET_INSTRUCTIONS[target],
     LEVEL_INSTRUCTIONS[action][level],
     ANTI_AI_GUIDELINES,
     hasImages ? '仅引用实际可辨认的图像信息，不脑补看不清的细节。' : '仅依据提供的文字内容，不推测未提供图片或视频的画面。',
@@ -88,7 +95,7 @@ export function buildQuickTransformPrompt(
 
 export function canQuickTransformUrl(raw: string): boolean {
   const page = classifyPage(raw);
-  if (page.kind === 'post' || page.kind === 'note' || page.kind === 'article') return true;
+  if (page.kind === 'post' || page.kind === 'note' || page.kind === 'article' || page.kind === 'repo') return true;
   if (page.kind === 'creator') return false;
   return isReadableWebUrl(raw) && !isKnownPlatformHost(raw);
 }
@@ -96,6 +103,7 @@ export function canQuickTransformUrl(raw: string): boolean {
 function pageKey(url: string): string | undefined {
   const page = classifyPage(url);
   if (page.kind === 'post') return `x:${xPostId(url)}`;
+  if (page.kind === 'repo') return `github:${githubRepoSlug(url)}`;
   if (page.kind === 'note') {
     const id = new URL(url).pathname.split('/').filter(Boolean).at(-1);
     return `xiaohongshu:${id}`;
