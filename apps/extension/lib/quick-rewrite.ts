@@ -227,7 +227,7 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
 
   const settings = await loadSettings();
   if (settings.mode === 'saas' && (!settings.workerUrl || !settings.token)) {
-    throw new Error('请在「AI 设置」中配置 BYOK 文本模型，或填写完整的 SaaS 服务配置。');
+    throw new Error('请先到「AI 设置」填写你的模型 API Key，或配置完整的云端服务地址与口令。');
   }
 
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });

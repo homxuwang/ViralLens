@@ -18,8 +18,8 @@ export const ONBOARDING_STEPS: OnboardingStep[] = [
     id: 'ai-config',
     section: 5,
     selector: '[data-tour="ai-config"]',
-    title: '第 1 步：配置并测试你的 AI 模型（BYOK）',
-    description: '先选择提供商（第三方中转站选 custom），填入 API 地址、API Key 和模型名。点击「保存并授权文本接口」后，可点「测试连通性（极少 Token）」或发送一句测试对话确认可用与实际 Token 消耗。密钥只保存在本机浏览器。',
+    title: '第 1 步：配置并测试你的 AI 模型',
+    description: '默认选「自填模型 Key（个人推荐）」，挑好模型平台（中转站选「自定义兼容地址」），填入 API 地址、API Key 和模型名。点「保存并授权文本模型」后，可点「测试连通性（极少 Token）」或发一句测试对话确认可用。密钥只存本机浏览器。',
   },
   {
     id: 'page-card',

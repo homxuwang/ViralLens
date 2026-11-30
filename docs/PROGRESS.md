@@ -18,6 +18,7 @@
   - 调研并落地微信开放文档最新规范（`mp_editor_jsapi.html` 与 `plugin_spec.html`），完整技术方案沉淀于 `docs/WECHAT_PUBLISHING.md`。
   - 在 `apps/extension/lib/wechat-publish.ts` 优先通过 Chrome MV3 `scripting.executeScript({ world: 'MAIN' })` 调用微信官方 `window.__MP_Editor_JSAPI__`（`mp_editor_get_isready` → `mp_editor_set_content` → 可选 `mp_editor_change_cover`），原生写入富文本正文并同步 ProseMirror 状态与 `正文字数`，免开发者权限即可供个人号/未认证号使用；旧版编辑器或异常时自动回退至分离 DOM/粘贴注入与富文本剪贴板。
   - 在 `apps/extension/lib/export.ts` 对齐微信 2026 编辑器插件开发规范：去除自定义 `font-family` 以兼容 iOS 17+ 微信默认字体栈，并为 `<pre>` 代码块开启移动端安全换行（`white-space:pre-wrap;word-break:break-word`）。
+- **AI 设置界面口语化与按模式精简展示**：将晦涩的「BYOK 真实模式 / SaaS 真实模式」改为普通用户一眼易懂的「自填模型 Key（个人推荐 · 直连大模型）」与「连接云端服务（团队 / 托管账号）」，选中对应方式时仅展开所需输入框，并将可选生图模型折叠收纳；同步口语化新手引导、隐私说明与错误提示文案。
 - **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、73 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页（官方 JSAPI）与真实开发者账号草稿箱推送待用户更新包后实测确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）

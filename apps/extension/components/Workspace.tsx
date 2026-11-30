@@ -166,19 +166,38 @@ export function Workspace({
   const field = (label: string, key: keyof Settings, secret = false) => <label>{label}<input type={secret ? 'password' : 'text'} value={String(settings[key])} onChange={e => setSettings({ ...settings, [key]: e.target.value })} /></label>;
   return <div>
     {section === 5 ? <><article data-tour="ai-config">
-      <h2>模型配置</h2><p className="muted">密钥仅存浏览器本地，不会写入 D1。BYOK 请求直接发往配置地址；自有代理也由你自行配置。</p>
-      <label>模式<select value={settings.mode} onChange={e => setSettings({ ...settings, mode: e.target.value as Settings['mode'] })}><option value="byok">BYOK 真实模式</option><option value="saas">SaaS 真实模式</option></select></label>
-      <label>提供商<select value={settings.provider} onChange={e => { const p = e.target.value as Settings['provider']; const endpoints = { openai: 'https://api.openai.com/v1', claude: 'https://api.anthropic.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', deepseek: 'https://api.deepseek.com', custom: '' }; setSettings({ ...settings, provider: p, endpoint: endpoints[p], model: '' }); }}><option>openai</option><option>claude</option><option>gemini</option><option>deepseek</option><option>custom</option></select></label>
-      {field('API 地址 / 用户自有代理', 'endpoint')}{field('API Key', 'key', true)}{field('文本模型名称', 'model')}
-      <label><input type="checkbox" checked={settings.vision} onChange={e => setSettings({ ...settings, vision: e.target.checked })} />模型支持 OpenAI 兼容视觉输入（需向提供商确认）</label>
-      <h3>图片模型（OpenAI 兼容接口）</h3>{field('图片 API 地址', 'imageEndpoint')}{field('图片 Key', 'imageKey', true)}{field('图片模型', 'imageModel')}
-      <h3>SaaS</h3>{field('Worker 地址', 'workerUrl')}{field('访问令牌', 'token', true)}
-      {action('保存并授权文本接口', async () => { await authorize(settings); await storeSettings(settings); setStatus('配置已保存，文本接口权限已授予'); })}
-      {action('保存并授权图片接口', async () => { await authorize(settings, true); await storeSettings(settings); setStatus('图片接口已授权并保存'); })}
-      {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '', wechatAppSecret: '' }; await storeSettings(next); await clearWechatTokenCache().catch(() => undefined); setSettings(next); setTestResult(undefined); setWechatApiTest(undefined); setStatus('本地密钥已删除'); })}
+      <h2>模型配置</h2><p className="muted">所有密钥仅保存在你的浏览器本地，不会上传给开发者。</p>
+      <label>接入方式<select value={settings.mode} onChange={e => setSettings({ ...settings, mode: e.target.value as Settings['mode'] })}>
+        <option value="byok">自填模型 Key（个人推荐 · 直连大模型）</option>
+        <option value="saas">连接云端服务（团队 / 托管账号）</option>
+      </select></label>
+      <p className="muted">{settings.mode === 'byok'
+        ? '自己填写大模型平台（如 DeepSeek、OpenAI、Gemini、Claude 等）的 API Key，插件直接连模型商，功能最全（支持文字、看图与生图）。'
+        : '由团队管理员或服务方提供「云端服务地址 + 访问口令」，无需自己购买大模型 Key，按次使用（当前支持文字创作）。'}</p>
+      {settings.mode === 'byok' ? <>
+        <label>模型平台<select value={settings.provider} onChange={e => { const p = e.target.value as Settings['provider']; const endpoints = { openai: 'https://api.openai.com/v1', claude: 'https://api.anthropic.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', deepseek: 'https://api.deepseek.com', custom: '' }; setSettings({ ...settings, provider: p, endpoint: endpoints[p], model: '' }); }}>
+          <option value="openai">OpenAI / 兼容接口</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="gemini">Google Gemini</option>
+          <option value="claude">Anthropic Claude</option>
+          <option value="custom">自定义兼容地址</option>
+        </select></label>
+        {field('API 地址（或自有中转地址）', 'endpoint')}{field('API Key', 'key', true)}{field('文本模型名称', 'model')}
+        <label><input type="checkbox" checked={settings.vision} onChange={e => setSettings({ ...settings, vision: e.target.checked })} />当前模型支持看图（OpenAI 兼容视觉输入）</label>
+        {action('保存并授权文本模型', async () => { await authorize(settings); await storeSettings(settings); setStatus('配置已保存，模型接口权限已授予'); })}
+        <details>
+          <summary>可选：配置图片生成模型（用于生成封面 / 配图）</summary>
+          {field('图片 API 地址', 'imageEndpoint')}{field('图片 API Key', 'imageKey', true)}{field('图片模型名称', 'imageModel')}
+          {action('保存并授权图片模型', async () => { await authorize(settings, true); await storeSettings(settings); setStatus('图片模型已授权并保存'); })}
+        </details>
+      </> : <>
+        {field('云端服务地址（Worker URL）', 'workerUrl')}{field('访问口令（Token）', 'token', true)}
+        {action('保存并授权云端服务', async () => { await authorize(settings); await storeSettings(settings); setStatus('云端服务配置已保存并授权'); })}
+      </>}
+      {action('清空全部本地密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '', wechatAppSecret: '' }; await storeSettings(next); await clearWechatTokenCache().catch(() => undefined); setSettings(next); setTestResult(undefined); setWechatApiTest(undefined); setStatus('本地密钥已清空'); })}
       <div className="publish-box">
         <span className="control-label">模型连通性与测试对话</span>
-        <p className="muted">连通性测试仅发送极短探测词（限制最多 16 个输出 Token，SaaS 模式消耗 0 额度）；也可发送一句短消息验证真实对话效果。</p>
+        <p className="muted">连通性测试仅发送极短探测词（限制最多 16 个输出 Token，云端服务模式消耗 0 额度）；也可发送一句短消息验证真实对话效果。</p>
         {action('测试连通性（极少 Token）', async () => {
           await authorize(settings);
           const res = await testModelConnection(settings);

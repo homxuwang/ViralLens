@@ -295,8 +295,8 @@ export function App() {
         <article>
           <h2>使用前请确认数据与隐私说明</h2>
           <ul className="consent-list">
-            <li><strong>本地优先</strong>：采集的样本、报告、稿件与 BYOK 密钥均仅保存在当前浏览器本地，无后台静默抓取或用户行为埋点。</li>
-            <li><strong>主动触发才发送</strong>：仅在你点击采集/总结/改写/分析时，读取当前标签页可见内容，并直接发送到你自己配置的 BYOK 模型接口（或可选 SaaS 端点）。</li>
+            <li><strong>本地优先</strong>：采集的样本、报告、稿件与模型密钥均仅保存在当前浏览器本地，无后台静默抓取或用户行为埋点。</li>
+            <li><strong>主动触发才发送</strong>：仅在你点击采集/总结/改写/分析时，读取当前标签页可见内容，并直接发送到你自己配置的模型接口（或可选云端服务）。</li>
             <li><strong>仅辅助填充草稿</strong>：使用公众号填充功能时，仅在你主动点击后向已打开的公众号编辑页填入草稿内容，绝不自动点击发布或群发。</li>
             <li><strong>开源与署名</strong>：本项目基于 {PROJECT_LICENSE} 协议在 GitHub 开源，二次开发或再分发须保留原作者（{PROJECT_AUTHOR}）署名与 LICENSE/NOTICE 声明。</li>
           </ul>

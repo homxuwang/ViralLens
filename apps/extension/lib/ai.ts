@@ -137,16 +137,16 @@ export async function testModelConnection(settings: Settings, customMessage?: st
   const promptText = isPing ? 'Reply OK' : trimmed;
 
   if (settings.mode === 'saas') {
-    if (!settings.workerUrl || !settings.token) throw new Error('请先填写 SaaS Worker 地址和访问令牌');
+    if (!settings.workerUrl || !settings.token) throw new Error('请先填写云端服务地址和访问口令');
     const base = settings.workerUrl.replace(/\/$/, '');
     if (isPing) {
       const account = z.object({ id: z.string(), credits: z.number() }).parse(
         await jsonRequest(`${base}/v1/account`, { Authorization: `Bearer ${settings.token}` }, undefined, 'GET'),
       );
       return {
-        reply: `SaaS 账户连通正常（当前剩余额度：${account.credits}）`,
+        reply: `云端服务连通正常（当前剩余额度：${account.credits}）`,
         latencyMs: Date.now() - started,
-        model: 'saas',
+        model: '云端托管服务',
         isPing: true,
         maxTokens: 0,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
@@ -157,7 +157,7 @@ export async function testModelConnection(settings: Settings, customMessage?: st
     return {
       reply: parsed.text.trim(),
       latencyMs: Date.now() - started,
-      model: 'saas',
+      model: '云端托管服务',
       isPing: false,
       maxTokens,
       usage: parseUsage(raw),
@@ -235,7 +235,7 @@ export async function testModelConnection(settings: Settings, customMessage?: st
 }
 
 export async function generateImage(settings: Settings, prompt: string): Promise<string> {
-  if (settings.mode === 'saas') throw new Error('SaaS 图片服务尚未配置，请使用图片 BYOK');
+  if (settings.mode === 'saas') throw new Error('当前云端服务暂不支持生图，请切回「自填模型 Key」并配置图片模型');
   if (!settings.imageKey) throw new Error('请配置图片 API Key');
   const result = z.object({ data: z.array(z.object({ url: z.string().url().optional(), b64_json: z.string().optional() })).min(1) }).parse(await jsonRequest(`${settings.imageEndpoint.replace(/\/$/, '')}/images/generations`, { Authorization: `Bearer ${settings.imageKey}` }, { model: settings.imageModel, prompt: `生成原创封面或配图，不复制参考作品。${prompt}`, n: 1, size: '1024x1024' }));
   const image = result.data[0]!;
