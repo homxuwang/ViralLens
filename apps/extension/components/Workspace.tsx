@@ -4,12 +4,18 @@ import { extractSchema, type NoteContent } from '../lib/models';
 import { filterAndSortNotes, mergeNotes, rankNotes, summarizeSamples, type NoteSortKey } from '../lib/research';
 import { authorize, defaults, generate, generateImage, loadSettings, storeSettings, type Settings } from '../lib/ai';
 import { library, saveContent, type SavedContent } from '../lib/storage';
-import { download, toHtml } from '../lib/export';
+import { download, toHtml, type WechatTheme } from '../lib/export';
 import type { Task } from '../lib/prompts';
 import { withXPostSource } from '../lib/x-to-wechat';
 import { classifyPage } from '../lib/page-context';
 import { parseTopics, type TopicOption } from '../lib/topics';
 import { formatQuickRecordLabel } from '../lib/quick-rewrite';
+import {
+  copyWechatRichText,
+  fillWechatEditorTab,
+  findWechatEditorTabs,
+  WECHAT_THEME_LABELS,
+} from '../lib/wechat-publish';
 import {
   GITHUB_REPO_URL,
   LICENSE_URL,
@@ -23,11 +29,13 @@ import {
 export function Workspace({
   section,
   openedDraftId,
+  openedNotice,
   consent,
   onRevokeConsent,
 }: {
   section: number;
   openedDraftId?: string;
+  openedNotice?: string;
   consent?: PrivacyConsent;
   onRevokeConsent?: () => Promise<void>;
 }) {
@@ -53,6 +61,7 @@ export function Workspace({
   const [dateTo, setDateTo] = useState('');
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState('');
+  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
   useEffect(() => { loadSettings().then(setSettings).catch(() => setStatus('设置读取失败')); }, []);
   useEffect(() => {
     if (section !== 4) return;
@@ -66,11 +75,11 @@ export function Workspace({
         setOpenedRecord(draft);
         setOutput(draft.body);
         setOutputSource(draft.sourceUrl);
-        setStatus('稿件已保存到本浏览器，可编辑、复制或导出。');
+        setStatus(openedNotice || '稿件已保存到本浏览器，可编辑、复制或导出。');
       }
     }).catch(() => { if (active) setStatus('内容库读取失败，请重试。'); });
     return () => { active = false; };
-  }, [section, openedDraftId]);
+  }, [section, openedDraftId, openedNotice]);
   async function run(action: () => Promise<void>) { setBusy(true); setStatus('处理中…'); try { await action(); } catch (e) { setStatus(e instanceof Error ? e.message : '操作失败'); } finally { setBusy(false); } }
   async function collect() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -202,7 +211,37 @@ export function Workspace({
         }
         setStatus('已保存到本地内容库');
       })}
-      <button onClick={() => download(output, 'virallens.md', 'text/markdown')}>Markdown</button><button onClick={() => download(toHtml(output), 'virallens.html', 'text/html')}>HTML</button><button onClick={() => download(output, 'virallens.txt')}>TXT</button>{action('复制', async () => { await navigator.clipboard.writeText(output); setStatus('已复制'); })}
+      <button onClick={() => download(output, 'virallens.md', 'text/markdown')}>Markdown</button><button onClick={() => download(toHtml(output), 'virallens.html', 'text/html')}>HTML</button><button onClick={() => download(output, 'virallens.txt')}>TXT</button>{action('复制纯文本', async () => { await navigator.clipboard.writeText(output); setStatus('已复制纯文本'); })}
+      <div className="publish-box">
+        <div className="row">
+          <span className="control-label">公众号一键填充（审核后手动发布）</span>
+          <select aria-label="公众号排版主题" style={{ width: 'auto', marginTop: 0, padding: '4px 8px' }} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
+            <option value="wechat-green">{WECHAT_THEME_LABELS['wechat-green']}</option>
+            <option value="minimal">{WECHAT_THEME_LABELS.minimal}</option>
+          </select>
+        </div>
+        {action('填充到公众号编辑页', async () => {
+          if (!output.trim()) throw new Error('请先填写稿件正文');
+          const tabs = await findWechatEditorTabs();
+          if (!tabs.length) {
+            await copyWechatRichText(output, wechatTheme);
+            setStatus('未检测到已打开的公众号图文编辑页；已将排版富文本复制到剪贴板，打开编辑页按 Ctrl+V 即可粘贴。');
+            return;
+          }
+          const result = await fillWechatEditorTab(tabs[0]!.tabId, output, wechatTheme);
+          if (result.ok) {
+            const parts = [result.filledTitle && '标题', result.filledDigest && '摘要', result.filledBody && '排版正文'].filter(Boolean).join('、');
+            setStatus(`已填充${parts || '内容'}到公众号编辑页（未自动发布），请核对配图后手动发布。${result.warnings.join(' ')}`);
+          } else {
+            setStatus(result.warnings.join(' ') || '填充失败，请重试。');
+          }
+        })}
+        {action('复制公众号富文本', async () => {
+          if (!output.trim()) throw new Error('请先填写稿件正文');
+          await copyWechatRichText(output, wechatTheme);
+          setStatus('已复制公众号排版富文本，切到公众号编辑器按 Ctrl+V 即可粘贴。');
+        })}
+      </div>
     </article>}
     <p role="status" className="status">{status}</p>
   </div>;

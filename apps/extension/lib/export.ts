@@ -10,7 +10,40 @@ function safeHttpUrl(raw: string): string | null {
   }
 }
 
-function renderInline(raw: string): string {
+export type WechatTheme = 'wechat-green' | 'minimal';
+
+interface ThemePalette {
+  accent: string;
+  text: string;
+  quoteBg: string;
+  quoteText: string;
+  codeBg: string;
+  hrColor: string;
+  h2Border: string;
+}
+
+const PALETTES: Record<WechatTheme, ThemePalette> = {
+  'wechat-green': {
+    accent: '#225d4d',
+    text: '#283d35',
+    quoteBg: '#f5f8f6',
+    quoteText: '#3d5248',
+    codeBg: '#f2f5f3',
+    hrColor: '#dce3de',
+    h2Border: 'border-left:4px solid #225d4d;padding-left:10px;color:#1b4b3e;',
+  },
+  minimal: {
+    accent: '#1f2937',
+    text: '#222222',
+    quoteBg: '#f6f7f9',
+    quoteText: '#4b5563',
+    codeBg: '#f3f4f6',
+    hrColor: '#e5e7eb',
+    h2Border: 'border-bottom:1px solid #e5e7eb;padding-bottom:6px;color:#111827;',
+  },
+};
+
+function renderInline(raw: string, palette: ThemePalette): string {
   const tokens: string[] = [];
   const stash = (html: string) => {
     const idx = tokens.push(html) - 1;
@@ -19,7 +52,7 @@ function renderInline(raw: string): string {
 
   let text = escapeHtml(raw);
   text = text.replace(/`([^`\n]+)`/g, (_, code: string) =>
-    stash(`<code style="background:#f2f5f3;padding:2px 5px;border-radius:4px;font-size:0.9em">${code}</code>`),
+    stash(`<code style="background:${palette.codeBg};padding:2px 5px;border-radius:4px;font-size:0.9em">${code}</code>`),
   );
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt: string, url: string) => {
     const href = safeHttpUrl(url.replace(/&amp;/g, '&'));
@@ -27,14 +60,14 @@ function renderInline(raw: string): string {
   });
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label: string, url: string) => {
     const href = safeHttpUrl(url.replace(/&amp;/g, '&'));
-    return href ? stash(`<a href="${escapeHtml(href)}" style="color:#225d4d">${label}</a>`) : match;
+    return href ? stash(`<a href="${escapeHtml(href)}" style="color:${palette.accent}">${label}</a>`) : match;
   });
   text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   text = text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>');
   return text.replace(/\uE000(\d+)\uE001/g, (_, idx: string) => tokens[Number(idx)] ?? '');
 }
 
-export function toHtml(markdown: string) {
+function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHeadings = false): string {
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let i = 0;
@@ -52,12 +85,12 @@ export function toHtml(markdown: string) {
         i++;
       }
       if (i < lines.length) i++;
-      out.push(`<pre style="background:#f4f6f5;padding:12px;border-radius:8px;overflow:auto;font-size:14px"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+      out.push(`<pre style="background:${palette.codeBg};padding:12px;border-radius:8px;overflow:auto;font-size:14px;line-height:1.6"><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
       continue;
     }
 
     if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      out.push('<hr style="border:none;border-top:1px solid #dce3de;margin:20px 0">');
+      out.push(`<hr style="border:none;border-top:1px solid ${palette.hrColor};margin:20px 0">`);
       i++;
       continue;
     }
@@ -65,7 +98,14 @@ export function toHtml(markdown: string) {
     const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       const level = heading[1]!.length;
-      out.push(`<h${level}>${renderInline(heading[2]!)}</h${level}>`);
+      const headingStyle = !styledHeadings
+        ? ''
+        : level === 1
+          ? ` style="font-size:20px;font-weight:700;margin:20px 0 12px;color:${palette.accent}"`
+          : level === 2
+            ? ` style="font-size:17px;font-weight:700;margin:22px 0 10px;${palette.h2Border}"`
+            : ` style="font-size:16px;font-weight:700;margin:16px 0 8px;color:${palette.text}"`;
+      out.push(`<h${level}${headingStyle}>${renderInline(heading[2]!, palette)}</h${level}>`);
       i++;
       continue;
     }
@@ -76,27 +116,29 @@ export function toHtml(markdown: string) {
         quoteLines.push((lines[i] ?? '').trim().replace(/^>\s?/, ''));
         i++;
       }
-      out.push(`<blockquote style="margin:12px 0;padding:8px 14px;border-left:3px solid #225d4d;background:#f5f8f6;color:#3d5248">${quoteLines.map(renderInline).join('<br>')}</blockquote>`);
+      out.push(`<blockquote style="margin:14px 0;padding:10px 14px;border-left:3px solid ${palette.accent};background:${palette.quoteBg};color:${palette.quoteText};line-height:1.75">${quoteLines.map(l => renderInline(l, palette)).join('<br>')}</blockquote>`);
       continue;
     }
 
     if (/^[-*+]\s+/.test(trimmed)) {
       const items: string[] = [];
+      const liStyle = styledHeadings ? ' style="margin:6px 0"' : '';
       while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? '').trim())) {
-        items.push(`<li>${renderInline((lines[i] ?? '').trim().replace(/^[-*+]\s+/, ''))}</li>`);
+        items.push(`<li${liStyle}>${renderInline((lines[i] ?? '').trim().replace(/^[-*+]\s+/, ''), palette)}</li>`);
         i++;
       }
-      out.push(`<ul style="padding-left:20px;margin:10px 0">${items.join('')}</ul>`);
+      out.push(`<ul style="padding-left:20px;margin:12px 0">${items.join('')}</ul>`);
       continue;
     }
 
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
+      const liStyle = styledHeadings ? ' style="margin:6px 0"' : '';
       while (i < lines.length && /^\d+\.\s+/.test((lines[i] ?? '').trim())) {
-        items.push(`<li>${renderInline((lines[i] ?? '').trim().replace(/^\d+\.\s+/, ''))}</li>`);
+        items.push(`<li${liStyle}>${renderInline((lines[i] ?? '').trim().replace(/^\d+\.\s+/, ''), palette)}</li>`);
         i++;
       }
-      out.push(`<ol style="padding-left:20px;margin:10px 0">${items.join('')}</ol>`);
+      out.push(`<ol style="padding-left:20px;margin:12px 0">${items.join('')}</ol>`);
       continue;
     }
 
@@ -109,10 +151,23 @@ export function toHtml(markdown: string) {
       paraLines.push(lines[i] ?? '');
       i++;
     }
-    out.push(`<p>${paraLines.map(renderInline).join('<br>')}</p>`);
+    const pStyle = styledHeadings ? ` style="margin:0 0 14px;line-height:1.85;font-size:15px;color:${palette.text};letter-spacing:0.3px"` : '';
+    out.push(`<p${pStyle}>${paraLines.map(l => renderInline(l, palette)).join('<br>')}</p>`);
   }
 
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>ViralLens 创作</title><body><article style="max-width:680px;margin:auto;font:16px/1.9 sans-serif;color:#283d35">${out.join('\n')}</article></body></html>`;
+  return out.join('\n');
+}
+
+export function toWechatHtml(markdown: string, theme: WechatTheme = 'wechat-green'): string {
+  const palette = PALETTES[theme];
+  const inner = renderMarkdownBlocks(markdown, palette, true);
+  return `<section style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.85;color:${palette.text}">${inner}</section>`;
+}
+
+export function toHtml(markdown: string) {
+  const palette = PALETTES['wechat-green'];
+  const body = renderMarkdownBlocks(markdown, palette, false);
+  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>ViralLens 创作</title><body><article style="max-width:680px;margin:auto;font:16px/1.9 sans-serif;color:${palette.text}">${body}</article></body></html>`;
 }
 
 export function download(body: string, name: string, type = 'text/plain') {

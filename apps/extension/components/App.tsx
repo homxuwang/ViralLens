@@ -25,11 +25,20 @@ import {
   revokePrivacyConsent,
   type PrivacyConsent,
 } from '../lib/privacy';
+import { library } from '../lib/storage';
+import type { WechatTheme } from '../lib/export';
+import {
+  fillWechatEditorTab,
+  findWechatEditorTabs,
+  WECHAT_THEME_LABELS,
+  type WechatEditorTab,
+} from '../lib/wechat-publish';
 
 const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
 const actions: QuickAction[] = ['rewrite', 'summarize'];
 const targets: TargetPlatform[] = ['wechat', 'xiaohongshu', 'x'];
 const levels: RewriteLevel[] = ['light', 'medium', 'deep'];
+const wechatThemes: WechatTheme[] = ['wechat-green', 'minimal'];
 
 export function App() {
   const [section, setSection] = useState(0);
@@ -39,14 +48,33 @@ export function App() {
   const [rewriting, setRewriting] = useState(false);
   const [rewriteError, setRewriteError] = useState('');
   const [openedDraftId, setOpenedDraftId] = useState<string>();
+  const [openedNotice, setOpenedNotice] = useState<string>();
   const [quickAction, setQuickAction] = useState<QuickAction>('rewrite');
   const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>('wechat');
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
+  const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
+  const [wechatTabs, setWechatTabs] = useState<WechatEditorTab[]>([]);
+  const [selectedWechatTabId, setSelectedWechatTabId] = useState<number>();
+  const [scanningTabs, setScanningTabs] = useState(false);
   const [extraNote, setExtraNote] = useState('');
   const [consent, setConsent] = useState<PrivacyConsent | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
 
   const consentGranted = consent ? isConsentCurrent(consent) : false;
+
+  async function scanWechatTabs() {
+    setScanningTabs(true);
+    try {
+      const found = await findWechatEditorTabs();
+      setWechatTabs(found);
+      setSelectedWechatTabId(prev => (prev && found.some(t => t.tabId === prev) ? prev : found[0]?.tabId));
+    } catch {
+      setWechatTabs([]);
+      setSelectedWechatTabId(undefined);
+    } finally {
+      setScanningTabs(false);
+    }
+  }
 
   async function refresh() {
     setLoading(true); setError(''); setPage(undefined);
@@ -78,7 +106,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (consentGranted) void refresh();
+    if (consentGranted) {
+      void refresh();
+      void scanWechatTabs();
+    }
   }, [consentGranted]);
 
   async function handleAcceptConsent() {
@@ -91,6 +122,7 @@ export function App() {
     const next = await revokePrivacyConsent();
     setConsent(next);
     setPage(undefined);
+    setWechatTabs([]);
     setSection(0);
   }
 
@@ -101,11 +133,13 @@ export function App() {
   const readyToTransform = canTransform && (isGenericWeb || Boolean(page?.connected));
   const pageBadge = isGenericWeb ? '网页内容（通用解析）' : context.label;
   const levelMeta = LEVEL_DESCRIPTIONS[quickAction][rewriteLevel];
+  const hasWechatEditor = targetPlatform === 'wechat' && selectedWechatTabId !== undefined;
 
-  async function transformCurrentPage() {
+  async function transformCurrentPage(fillToWechat = false) {
     if (!page || !readyToTransform || rewriting) return;
     setRewriting(true);
     setRewriteError('');
+    setOpenedNotice(undefined);
     try {
       const id = await quickRewrite(page.url, {
         action: quickAction,
@@ -113,7 +147,25 @@ export function App() {
         level: rewriteLevel,
         extraNote,
       });
+      let notice: string | undefined;
+      if (fillToWechat && selectedWechatTabId !== undefined) {
+        const saved = await library.records.get(id);
+        if (saved) {
+          const fillResult = await fillWechatEditorTab(selectedWechatTabId, saved.body, wechatTheme);
+          if (fillResult.ok) {
+            const parts = [
+              fillResult.filledTitle && '标题',
+              fillResult.filledDigest && '摘要',
+              fillResult.filledBody && '排版正文',
+            ].filter(Boolean).join('、');
+            notice = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布），请审核并补充配图后手动发布。${fillResult.warnings.join(' ')}`;
+          } else {
+            notice = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;
+          }
+        }
+      }
       setOpenedDraftId(id);
+      setOpenedNotice(notice);
       setSection(4);
     } catch (e) {
       setRewriteError(e instanceof Error ? e.message : '生成失败，请重试。');
@@ -129,7 +181,7 @@ export function App() {
           <ul className="consent-list">
             <li><strong>本地优先</strong>：采集的样本、报告、稿件与 BYOK 密钥均仅保存在当前浏览器本地，无后台静默抓取或用户行为埋点。</li>
             <li><strong>主动触发才发送</strong>：仅在你点击采集/总结/改写/分析时，读取当前标签页可见内容，并直接发送到你自己配置的 BYOK 模型接口（或可选 SaaS 端点）。</li>
-            <li><strong>内容合规与可控</strong>：请确保对处理的内容具备合法使用权；你可随时在「AI 设置」撤回授权、清空密钥或删除本地数据。</li>
+            <li><strong>仅辅助填充草稿</strong>：使用公众号填充功能时，仅在你主动点击后向已打开的公众号编辑页填入草稿内容，绝不自动点击发布或群发。</li>
             <li><strong>开源与署名</strong>：本项目基于 {PROJECT_LICENSE} 协议在 GitHub 开源，二次开发或再分发须保留原作者（{PROJECT_AUTHOR}）署名与 LICENSE/NOTICE 声明。</li>
           </ul>
           <p className="meta-links">
@@ -139,42 +191,69 @@ export function App() {
           </p>
           <label className="consent-check">
             <input type="checkbox" checked={consentChecked} onChange={e => setConsentChecked(e.target.checked)} />
-            <span>我已阅读并同意《隐私政策与用户授权说明》，授权 ViralLens 在我主动操作时读取当前页可见内容并调用我配置的模型接口。</span>
+            <span>我已阅读并同意《隐私政策与用户授权说明》，授权 ViralLens 在我主动操作时读取当前页可见内容、调用我配置的模型接口并辅助填充草稿。</span>
           </label>
           <button type="button" className="primary-btn" disabled={!consentChecked} onClick={() => void handleAcceptConsent()}>同意并开始使用</button>
         </article>
       </section>
     ) : <>
-      <nav aria-label="主要功能">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
+      <nav aria-label="主要功能">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setOpenedNotice(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
       <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
         {section === 0 ? <>
-          <article><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
+          <article><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); void scanWechatTabs(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
           {error && <p role="alert" className="error">{error}</p>}
           {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
           {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
           </article>
-          <article><h2>一键总结 / 改写（去 AI 味）</h2>
+          <article><h2>一键复刻 / 总结（去 AI 味）</h2>
           <p className="muted">不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章或普通网页，按目标平台风格和改写深度一键生成并保存到本地。</p>
           <div className="control-group"><span className="control-label">处理方式</span>
             <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
           </div>
           <div className="control-group"><span className="control-label">目标平台形式</span>
-            <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => setTargetPlatform(item)}>{TARGET_LABELS[item]}</button>)}</div>
+            <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => { setTargetPlatform(item); if (item === 'wechat') void scanWechatTabs(); }}>{TARGET_LABELS[item]}</button>)}</div>
           </div>
           <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
             <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
             <p className="muted">{levelMeta.hint}</p>
           </div>
+          {targetPlatform === 'wechat' && <div className="publish-box">
+            <div className="row">
+              <span className="control-label">公众号发布页联动（仅填草稿，不自动发布）</span>
+              <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs()}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
+            </div>
+            <div className="segmented">{wechatThemes.map(theme => <button key={theme} type="button" disabled={rewriting} aria-pressed={wechatTheme === theme} onClick={() => setWechatTheme(theme)}>排版：{WECHAT_THEME_LABELS[theme]}</button>)}</div>
+            {wechatTabs.length > 0 ? (
+              wechatTabs.length === 1 ? (
+                <p className="muted">已检测到公众号编辑页：{wechatTabs[0]!.currentDraftTitle || wechatTabs[0]!.pageTitle}</p>
+              ) : (
+                <label>选择要填充的公众号编辑页
+                  <select value={selectedWechatTabId ?? ''} onChange={e => setSelectedWechatTabId(Number(e.target.value))}>
+                    {wechatTabs.map(tab => <option key={tab.tabId} value={tab.tabId}>{tab.currentDraftTitle || tab.pageTitle} (Tab {tab.tabId})</option>)}
+                  </select>
+                </label>
+              )
+            ) : (
+              <p className="muted">未检测到已打开的公众号图文编辑页。在同窗口另一标签页打开公众号编辑页后点「检测编辑页」，即可一键复刻并自动填充排版。</p>
+            )}
+          </div>}
           <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder="如：面向职场新人、语气更克制、控制在 600 字内" /></label>
           {canTransform ? (
-            <button type="button" className="primary-btn" onClick={() => void transformCurrentPage()} disabled={!readyToTransform || rewriting}>
-              {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
-            </button>
+            <>
+              {hasWechatEditor && (
+                <button type="button" className="primary-btn" onClick={() => void transformCurrentPage(true)} disabled={!readyToTransform || rewriting}>
+                  {rewriting ? '正在复刻并填充到公众号…' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
+                </button>
+              )}
+              <button type="button" className={hasWechatEditor ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage(false)} disabled={!readyToTransform || rewriting}>
+                {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
+              </button>
+            </>
           ) : (
             <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章或任意文章网页后点击「刷新识别」。'}</p>
           )}
           {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
-        </> : <Workspace section={section} openedDraftId={openedDraftId} consent={consent} onRevokeConsent={handleRevokeConsent} />}
+        </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} />}
       </section>
     </>}
     <footer>
