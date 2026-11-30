@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { prompts, systemPrompt, type Task } from './prompts';
+import { appendDebugLog, sanitizeUrlForLog } from './debug-log';
 export const settingsSchema = z.object({
   mode: z.enum(['byok', 'saas']).default('byok'), provider: z.enum(['openai', 'claude', 'gemini', 'deepseek', 'custom']).default('openai'),
   endpoint: z.string().default('https://api.openai.com/v1'), key: z.string().default(''), model: z.string().default('gpt-4o-mini'),
@@ -100,7 +101,14 @@ export async function authorizeAllConfigured(settings: Settings): Promise<string
   if (!granted) throw new Error('未授予部分或全部接口域名访问权限');
   return origins;
 }
+function chatCompletionsUrl(base: string): string {
+  const clean = base.replace(/\/$/, '');
+  return /\/chat\/completions$/i.test(clean) ? clean : `${clean}/chat/completions`;
+}
+
 async function jsonRequest(url: string, headers: Record<string,string>, body: unknown, method: 'POST' | 'GET' = 'POST') {
+  const started = Date.now();
+  const safeUrl = sanitizeUrlForLog(url);
   let response: Response;
   try {
     response = await fetch(url, {
@@ -109,8 +117,35 @@ async function jsonRequest(url: string, headers: Record<string,string>, body: un
       body: method === 'POST' ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(120000),
     });
+  } catch (err) {
+    const elapsed = Date.now() - started;
+    const errName = err instanceof Error ? err.name : 'Error';
+    const errMsg = err instanceof Error ? err.message : String(err);
+    let origin = '';
+    let hasPermission: boolean | null = null;
+    try {
+      origin = new URL(url).origin;
+      if (typeof browser.permissions?.contains === 'function') {
+        hasPermission = await browser.permissions.contains({ origins: [`${origin}/*`] }).catch(() => null);
+      }
+    } catch {
+      origin = '';
+    }
+    void appendDebugLog({
+      level: 'error',
+      scope: 'llm',
+      summary: `${method} ${safeUrl} 连接失败 (${elapsed}ms)`,
+      detail: `${errName}: ${errMsg} | 域名授权=${hasPermission === null ? '未知' : hasPermission ? '已授权' : '未授权'}`,
+    });
+    if (hasPermission === false && origin) {
+      throw new Error(`尚未授予该接口域名权限（${origin}），请到「AI 设置」点「一键授权全部已配置接口」后重试。`);
+    }
+    if (errName === 'TimeoutError' || errName === 'AbortError') {
+      throw new Error(`接口请求超时（已等待 ${Math.max(1, Math.round(elapsed / 1000))} 秒 · ${safeUrl}），请检查网络或代理；可在「AI 设置 → 运行日志」查看详情。`);
+    }
+    throw new Error(`接口连接失败或超时（${errName}: ${errMsg} · ${safeUrl}），请检查网络、接口地址或跨域代理；可在「AI 设置 → 运行日志」复制脱敏日志排查。`);
   }
-  catch { throw new Error('接口连接失败或超时，请检查网络、跨域策略；可配置用户自有代理。密钥不会转发到开发者服务器。'); }
+  const elapsed = Date.now() - started;
   if (!response.ok) {
     let detail = '';
     try {
@@ -119,8 +154,19 @@ async function jsonRequest(url: string, headers: Record<string,string>, body: un
     } catch {
       detail = '';
     }
+    void appendDebugLog({
+      level: 'error',
+      scope: 'llm',
+      summary: `${method} ${safeUrl} → HTTP ${response.status} (${elapsed}ms)`,
+      detail: detail || '无响应体',
+    });
     throw new Error(`接口返回 HTTP ${response.status}，请检查权限、模型、密钥或额度。${detail}`);
   }
+  void appendDebugLog({
+    level: 'info',
+    scope: 'llm',
+    summary: `${method} ${safeUrl} → HTTP ${response.status} (${elapsed}ms)`,
+  });
   return response.json() as Promise<unknown>;
 }
 
@@ -204,7 +250,7 @@ export async function generate(settings: Settings, task: Task, input: string, im
     const text = result.candidates[0]!.content.parts.map(p => p.text ?? '').join('\n');
     if (!text) throw new Error('模型未返回文本'); return text;
   }
-  const result = chatSchema.parse(await jsonRequest(`${base}/chat/completions`, { Authorization: `Bearer ${settings.key}` }, { model: settings.model, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }] }));
+  const result = chatSchema.parse(await jsonRequest(chatCompletionsUrl(base), { Authorization: `Bearer ${settings.key}` }, { model: settings.model, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }] }));
   return result.choices[0]!.message.content;
 }
 
@@ -286,7 +332,7 @@ export async function testModelConnection(settings: Settings, customMessage?: st
   let raw: unknown;
   try {
     raw = await jsonRequest(
-      `${base}/chat/completions`,
+      chatCompletionsUrl(base),
       { Authorization: `Bearer ${settings.key}` },
       { model: settings.model, messages, max_tokens: maxTokens },
     );
@@ -294,7 +340,7 @@ export async function testModelConnection(settings: Settings, customMessage?: st
     const msg = err instanceof Error ? err.message : '';
     if (msg.includes('HTTP 400') && /max_completion_tokens|unsupported_parameter/i.test(msg)) {
       raw = await jsonRequest(
-        `${base}/chat/completions`,
+        chatCompletionsUrl(base),
         { Authorization: `Bearer ${settings.key}` },
         { model: settings.model, messages, max_completion_tokens: Math.max(maxTokens, 32) },
       );

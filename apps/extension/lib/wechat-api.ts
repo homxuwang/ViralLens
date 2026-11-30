@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import type { Settings } from './ai';
 import type { WechatTheme } from './export';
 import { parseWechatDraft } from './wechat-publish';
+import { appendDebugLog, sanitizeUrlForLog } from './debug-log';
 
 const DEFAULT_WECHAT_API_BASE = 'https://api.weixin.qq.com';
 const TOKEN_CACHE_KEY = 'wechatTokenCache';
@@ -86,16 +87,35 @@ export function formatWechatApiError(errcode: number, errmsg = ''): string {
   return `微信接口返回错误 ${errcode}${errmsg ? `：${errmsg}` : ''}`;
 }
 
-async function parseWechatJson(response: Response): Promise<Record<string, unknown>> {
+async function parseWechatJson(response: Response, label = 'wechat-api'): Promise<Record<string, unknown>> {
+  const safeUrl = sanitizeUrlForLog(response.url || label);
   if (!response.ok) {
+    void appendDebugLog({
+      level: 'error',
+      scope: 'wechat-api',
+      summary: `${label} → HTTP ${response.status}`,
+      detail: safeUrl,
+    });
     throw new Error(`微信接口 HTTP ${response.status}，请检查网络、反代地址或域名权限。`);
   }
   const data = (await response.json()) as Record<string, unknown>;
   const errcode = typeof data.errcode === 'number' ? data.errcode : 0;
   if (errcode !== 0) {
     const errmsg = typeof data.errmsg === 'string' ? data.errmsg : '';
+    void appendDebugLog({
+      level: 'error',
+      scope: 'wechat-api',
+      summary: `${label} → errcode ${errcode}`,
+      detail: `${errmsg || '无 errmsg'} | ${safeUrl}`,
+    });
     throw new Error(formatWechatApiError(errcode, errmsg));
   }
+  void appendDebugLog({
+    level: 'info',
+    scope: 'wechat-api',
+    summary: `${label} → 成功`,
+    detail: safeUrl,
+  });
   return data;
 }
 
@@ -140,11 +160,18 @@ export async function getWechatStableToken(
       }),
       signal: AbortSignal.timeout(20000),
     });
-  } catch {
-    throw new Error('无法连接微信公众号接口，请检查网络或确认已点击「保存并授权公众号接口」。');
+  } catch (err) {
+    const errText = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    void appendDebugLog({
+      level: 'error',
+      scope: 'wechat-api',
+      summary: `POST ${base}/cgi-bin/stable_token 连接失败`,
+      detail: errText,
+    });
+    throw new Error(`无法连接微信公众号接口（${errText}），请检查网络、反代地址或点击「一键授权全部已配置接口」。`);
   }
 
-  const data = await parseWechatJson(response);
+  const data = await parseWechatJson(response, 'POST /cgi-bin/stable_token');
   const token = typeof data.access_token === 'string' ? data.access_token : '';
   const expiresIn = typeof data.expires_in === 'number' ? data.expires_in : 7200;
   if (!token) throw new Error('微信接口未返回 access_token');

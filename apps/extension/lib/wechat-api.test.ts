@@ -83,7 +83,9 @@ describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿�
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://api.weixin.qq.com/cgi-bin/stable_token');
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://api.weixin.qq.com/cgi-bin/draft/count?access_token=tok-abc');
-    expect(storageSet).toHaveBeenCalledOnce();
+    expect(storageSet).toHaveBeenCalledWith(expect.objectContaining({
+      wechatTokenCache: expect.objectContaining({ token: 'tok-abc' }),
+    }));
 
     // Cached token should be reused without calling stable_token again.
     storageGet.mockResolvedValueOnce({

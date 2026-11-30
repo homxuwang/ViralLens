@@ -48,6 +48,7 @@ import {
   type PrivacyConsent,
 } from '../lib/privacy';
 import type { NoticeTone } from '../lib/notice';
+import { clearDebugLogs, formatDebugLogsText, loadDebugLogs, type DebugLogEntry } from '../lib/debug-log';
 
 export function Workspace({
   section,
@@ -98,7 +99,12 @@ export function Workspace({
   const [testResult, setTestResult] = useState<ConnectionTestResult>();
   const [wechatApiTest, setWechatApiTest] = useState<WechatApiTestResult>();
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(true);
+  const [debugLogs, setDebugLogs] = useState<DebugLogEntry[]>([]);
   useEffect(() => { loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败')); }, []);
+  useEffect(() => {
+    if (section !== 5) return;
+    void loadDebugLogs().then(setDebugLogs).catch(() => undefined);
+  }, [section]);
   useEffect(() => {
     if (section !== 4) return;
     let active = true;
@@ -116,7 +122,7 @@ export function Workspace({
     }).catch(() => { if (active) setRawStatus('内容库读取失败，请重试。'); });
     return () => { active = false; };
   }, [section, openedDraftId, openedNotice]);
-  async function run(action: () => Promise<void>) { setBusy(true); setStatus('处理中…', 'loading'); try { await action(); } catch (e) { setStatus(e instanceof Error ? e.message : '操作失败', 'error'); } finally { setBusy(false); } }
+  async function run(action: () => Promise<void>) { setBusy(true); setStatus('处理中…', 'loading'); try { await action(); } catch (e) { setStatus(e instanceof Error ? e.message : '操作失败', 'error'); } finally { setBusy(false); void loadDebugLogs().then(setDebugLogs).catch(() => undefined); } }
   async function collect() {
     const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('没有当前网页');
@@ -294,6 +300,33 @@ export function Workspace({
       {wechatApiTest && <div className="test-receipt">
         <small>微信公众号接口已连通 · 耗时 {wechatApiTest.latencyMs} ms · 草稿箱现有 {wechatApiTest.draftCount} 篇</small>
       </div>}
+    </article>
+    <article>
+      <div className="row">
+        <h2>运行与排障日志（自动脱敏）</h2>
+        <button type="button" disabled={busy} onClick={() => void loadDebugLogs().then(items => { setDebugLogs(items); setStatus(`已刷新日志（共 ${items.length} 条）`, 'info'); })}>刷新日志</button>
+      </div>
+      <p className="muted">记录最近 80 条大模型请求、公众号接口与编辑页填充详情（包含真实地址、耗时、域名授权状态与浏览器报错；所有 API Key、AppSecret 与 Token 均已自动打码脱敏，可安全复制用于排查）。</p>
+      <button type="button" disabled={busy || !debugLogs.length} onClick={() => void run(async () => { await navigator.clipboard.writeText(formatDebugLogsText(debugLogs)); setStatus('已复制脱敏运行日志，可直接粘贴排查问题', 'success'); })}>一键复制脱敏日志</button>
+      <button type="button" disabled={busy || !debugLogs.length} onClick={() => { download(formatDebugLogsText(debugLogs), 'virallens-debug-log.txt', 'text/plain'); setStatus('已导出脱敏日志文件', 'success'); }}>导出日志 (.txt)</button>
+      <button type="button" disabled={busy || !debugLogs.length} onClick={() => void run(async () => { await clearDebugLogs(); setDebugLogs([]); setStatus('运行日志已清空', 'info'); })}>清空日志</button>
+      {debugLogs.length > 0 ? (
+        <div className="debug-log-list">
+          {debugLogs.map(item => (
+            <div key={item.id} className="debug-log-item">
+              <div className="debug-log-meta">
+                <span className={`debug-level debug-level-${item.level}`}>{item.level}</span>
+                <span>[{item.scope}]</span>
+                <span>{item.time.slice(11, 19)}</span>
+              </div>
+              <div>{item.summary}</div>
+              {item.detail && <div className="debug-log-detail">{item.detail}</div>}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">暂无日志。发起一次连通性测试、改写或公众号填充后会自动记录。</p>
+      )}
     </article>
     <article>
       <h2>隐私授权与开源声明</h2>

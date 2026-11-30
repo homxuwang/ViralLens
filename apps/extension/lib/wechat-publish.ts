@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { toWechatHtml, type WechatTheme } from './export';
+import { appendDebugLog } from './debug-log';
 
 export interface WechatPublishPayload {
   title: string;
@@ -1332,6 +1333,12 @@ export async function fillWechatEditorTab(
   }
 
   if (result?.ok) {
+    void appendDebugLog({
+      level: result.filledBody ? 'info' : 'warn',
+      scope: 'wechat-editor',
+      summary: `填充公众号编辑页成功 (method=${result.method}, title=${result.filledTitle}, body=${result.filledBody}, cover=${Boolean(result.filledCover)})`,
+      detail: result.warnings.join(' ') || undefined,
+    });
     await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
     return {
       ...result,
@@ -1340,6 +1347,17 @@ export async function fillWechatEditorTab(
       strippedMetaNotes: payload.strippedMetaNotes,
     };
   }
+
+  const warnings = [
+    ...(result?.warnings ?? [`未能连接到公众号编辑页（${transportError || '请先按 F5 刷新公众号编辑页'}），请确认处于「写新图文」界面。`]),
+    ...(copiedFallback ? ['已将排版好的富文本复制到剪贴板，请直接按 Ctrl+V 粘贴。'] : []),
+  ];
+  void appendDebugLog({
+    level: 'error',
+    scope: 'wechat-editor',
+    summary: `填充公众号编辑页失败 (tabId=${tabId})`,
+    detail: warnings.join(' | '),
+  });
 
   return {
     ok: false,
@@ -1352,9 +1370,6 @@ export async function fillWechatEditorTab(
     copiedFallback,
     insertedImages: payload.insertedImages,
     strippedMetaNotes: payload.strippedMetaNotes,
-    warnings: [
-      ...(result?.warnings ?? [`未能连接到公众号编辑页（${transportError || '请先按 F5 刷新公众号编辑页'}），请确认处于「写新图文」界面。`]),
-      ...(copiedFallback ? ['已将排版好的富文本复制到剪贴板，请直接按 Ctrl+V 粘贴。'] : []),
-    ],
+    warnings,
   };
 }
