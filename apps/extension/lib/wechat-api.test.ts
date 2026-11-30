@@ -1,0 +1,154 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { storageGet, storageSet, storageRemove, requestPermission } = vi.hoisted(() => ({
+  storageGet: vi.fn(),
+  storageSet: vi.fn(),
+  storageRemove: vi.fn(),
+  requestPermission: vi.fn(),
+}));
+
+vi.mock('wxt/browser', () => ({
+  browser: {
+    storage: {
+      local: {
+        get: storageGet,
+        set: storageSet,
+        remove: storageRemove,
+      },
+    },
+    permissions: {
+      request: requestPermission,
+    },
+  },
+}));
+
+import {
+  formatWechatApiError,
+  getWechatStableToken,
+  pushDraftToWechatApi,
+  testWechatApiConnection,
+} from './wechat-api';
+
+const baseSettings = {
+  wechatAppId: 'wx1234567890abcdef',
+  wechatAppSecret: 'secret-value-123',
+  wechatAuthor: '测试作者',
+  wechatApiProxy: '',
+  wechatDefaultThumbMediaId: '',
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  storageGet.mockResolvedValue({});
+  storageSet.mockResolvedValue(undefined);
+  storageRemove.mockResolvedValue(undefined);
+  requestPermission.mockResolvedValue(true);
+});
+
+describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿箱推送）', () => {
+  it('把常见微信错误码翻译为可执行的中文提示（含 40164 IP 白名单提取）', () => {
+    const ipErr = formatWechatApiError(40164, 'invalid ip 203.0.113.45 ipv6 ::ffff:203.0.113.45, not in whitelist');
+    expect(ipErr).toContain('203.0.113.45');
+    expect(ipErr).toContain('IP 白名单');
+
+    const unauthErr = formatWechatApiError(48001, 'api unauthorized');
+    expect(unauthErr).toContain('填充到公众号编辑页');
+  });
+
+  it('通过 stable_token 获取并缓存凭证，连通性测试走只读 draft/count', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-abc', expires_in: 7200 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ total_count: 12 }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await testWechatApiConnection(baseSettings);
+    expect(res.draftCount).toBe(12);
+    expect(res.latencyMs).toBeGreaterThanOrEqual(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://api.weixin.qq.com/cgi-bin/stable_token');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('https://api.weixin.qq.com/cgi-bin/draft/count?access_token=tok-abc');
+    expect(storageSet).toHaveBeenCalledOnce();
+
+    // Cached token should be reused without calling stable_token again.
+    storageGet.mockResolvedValueOnce({
+      wechatTokenCache: {
+        cacheKey: 'https://api.weixin.qq.com|wx1234567890abcdef',
+        token: 'tok-cached',
+        expiresAt: Date.now() + 600_000,
+      },
+    });
+    const cached = await getWechatStableToken(baseSettings);
+    expect(cached.token).toBe('tok-cached');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('一键推送草稿箱：自动转存正文插图、上传封面永久素材并调用 draft/add（绝不调用发布接口）', async () => {
+    const fetchMock = vi.fn()
+      // 1. stable_token
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-1', expires_in: 7200 }), { status: 200 }))
+      // 2. download article inline image
+      .mockResolvedValueOnce(new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'Content-Type': 'image/png' } }))
+      // 3. uploadimg -> mmbiz.qpic.cn
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://mmbiz.qpic.cn/mmbiz_png/demo/0' }), { status: 200 }))
+      // 4. add_material (cover from first article image)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'thumb-media-999' }), { status: 200 }))
+      // 5. draft/add
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-media-777' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const md = [
+      '# 开源项目实战推荐',
+      '',
+      '摘要：三分钟看懂如何省时排版。',
+      '',
+      '## 核心亮点',
+      '',
+      '正文内容支持 **加粗** 与自动配图。',
+      '',
+      '**配图建议：**',
+      '放一张架构图即可。',
+    ].join('\n');
+
+    const result = await pushDraftToWechatApi(baseSettings, md, {
+      theme: 'wechat-green',
+      extraImages: ['https://cdn.example.com/demo.png'],
+      sourceUrl: 'https://github.com/homxuwang/ViralLens',
+      stripAuxNotes: true,
+    });
+
+    expect(result.mediaId).toBe('draft-media-777');
+    expect(result.uploadedImages).toBe(1);
+    expect(result.coverSource).toBe('article-image');
+
+    const calledUrls = fetchMock.mock.calls.map(c => String(c[0]));
+    expect(calledUrls.some(u => u.includes('freepublish'))).toBe(false);
+    expect(calledUrls.some(u => u.includes('/cgi-bin/media/uploadimg'))).toBe(true);
+    expect(calledUrls.some(u => u.includes('/cgi-bin/material/add_material') && u.includes('type=image'))).toBe(true);
+
+    const draftBody = JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body)) as {
+      articles: { title: string; author: string; digest: string; content: string; thumb_media_id: string; content_source_url: string }[];
+    };
+    const article = draftBody.articles[0]!;
+    expect(article.title).toBe('开源项目实战推荐');
+    expect(article.author).toBe('测试作者');
+    expect(article.digest).toBe('三分钟看懂如何省时排版。');
+    expect(article.thumb_media_id).toBe('thumb-media-999');
+    expect(article.content_source_url).toBe('https://github.com/homxuwang/ViralLens');
+    expect(article.content).toContain('https://mmbiz.qpic.cn/mmbiz_png/demo/0');
+    expect(article.content).not.toContain('配图建议');
+  });
+
+  it('无任何配图且未配默认封面时自动生成标题封面卡并上传，确保 draft/add 懒人成功', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-2', expires_in: 7200 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'auto-thumb-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-2' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await pushDraftToWechatApi(baseSettings, '# 纯文字文章\n\n第一段正文。');
+    expect(result.mediaId).toBe('draft-2');
+    expect(result.coverSource).toBe('auto-card');
+    expect(result.uploadedImages).toBe(0);
+  });
+});

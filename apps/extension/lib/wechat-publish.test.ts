@@ -225,4 +225,82 @@ describe('微信公众号编辑器填充与安全边界', () => {
     expect(fallback.warnings.join(' ')).toContain('disconnected');
     expect(writeText).toHaveBeenCalledOnce();
   });
+
+  it('新版双 ProseMirror 公众号编辑页（标题和正文均为 ProseMirror）严格分离填充，绝不把正文写入标题栏', () => {
+    document.title = '公众号编辑页';
+    document.body.innerHTML = `
+      <div class="title_area">
+        <span>请在这里输入标题</span>
+        <span>0/64</span>
+        <div id="title-pm" class="ProseMirror" contenteditable="true"></div>
+      </div>
+      <div class="author_area">
+        <span>请输入作者</span>
+        <span>0/8</span>
+        <div id="author-pm" class="ProseMirror" contenteditable="true"></div>
+      </div>
+      <div class="editor_body_wrap">
+        <span>从这里开始写正文</span>
+        <div id="body-pm" class="ProseMirror" contenteditable="true"><p></p></div>
+      </div>
+      <textarea placeholder="选填，不填写则默认抓取正文开头部分文字，摘要会在转发卡片展示。"></textarea>
+    `;
+
+    const editorUrl = 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit';
+    const md = [
+      '# Gemini API 的每月 10 美元赠金，开通前先看清这几步',
+      '',
+      '摘要：实测开通预付款与防扣费设置。',
+      '',
+      '## 第一步：确认开发者权益',
+      '',
+      '先检查账号的 **Prepay 额度**，避免超额扣费。',
+      '',
+      '## 第二步：关闭自动充值',
+      '',
+      '密钥本身必须打码，避免泄露。',
+      '',
+      '**封面文案：**',
+      'Gemini API 每月 10 美元赠金',
+      '',
+      '**配图建议：**',
+      '做成简洁的四步流程图，隐私信息必须打码。',
+    ].join('\n');
+
+    const payload = parseWechatDraft(md, 'wechat-green', {
+      author: '游走于缓存区',
+      images: ['https://example.com/step1.png'],
+      stripAuxNotes: true,
+    });
+
+    expect(payload.title).toBe('Gemini API 的每月 10 美元赠金，开通前先看清这几步');
+    expect(payload.author).toBe('游走于缓存区');
+    expect(payload.strippedMetaNotes).toBe(true);
+    expect(payload.insertedImages).toBe(1);
+    expect(payload.bodyMarkdown).not.toContain('配图建议');
+    expect(payload.bodyMarkdown).not.toContain('封面文案');
+    expect(payload.bodyHtml).toContain('https://example.com/step1.png');
+
+    const result = fillWechatEditorInDocument(document, payload, editorUrl);
+    expect(result.ok).toBe(true);
+    expect(result.filledTitle).toBe(true);
+    expect(result.filledAuthor).toBe(true);
+    expect(result.filledDigest).toBe(true);
+    expect(result.filledBody).toBe(true);
+
+    // Title MUST contain ONLY the short title, never body paragraphs!
+    expect(document.querySelector('#title-pm')?.textContent?.trim()).toBe('Gemini API 的每月 10 美元赠金，开通前先看清这几步');
+    expect(document.querySelector('#title-pm')?.textContent).not.toContain('密钥本身必须打码');
+
+    // Author & Digest filled cleanly.
+    expect(document.querySelector('#author-pm')?.textContent?.trim()).toBe('游走于缓存区');
+    expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe('实测开通预付款与防扣费设置。');
+
+    // Body ProseMirror contains full styled HTML + embedded illustration!
+    const bodyHtml = document.querySelector('#body-pm')?.innerHTML ?? '';
+    expect(bodyHtml).toContain('<h2');
+    expect(bodyHtml).toContain('<strong>Prepay 额度</strong>');
+    expect(bodyHtml).toContain('密钥本身必须打码，避免泄露。');
+    expect(bodyHtml).toContain('https://example.com/step1.png');
+  });
 });

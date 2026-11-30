@@ -28,6 +28,14 @@ import {
   WECHAT_THEME_LABELS,
 } from '../lib/wechat-publish';
 import {
+  authorizeWechatApi,
+  clearWechatTokenCache,
+  hasWechatApiConfig,
+  pushDraftToWechatApi,
+  testWechatApiConnection,
+  type WechatApiTestResult,
+} from '../lib/wechat-api';
+import {
   GITHUB_REPO_URL,
   LICENSE_URL,
   NOTICE_URL,
@@ -80,8 +88,12 @@ export function Workspace({
   const [topics, setTopics] = useState<TopicOption[]>([]);
   const [selectedTopicId, setSelectedTopicId] = useState('');
   const [wechatTheme, setWechatTheme] = useState<WechatTheme>('wechat-green');
+  const [autoInsertImages, setAutoInsertImages] = useState(true);
+  const [stripAuxNotes, setStripAuxNotes] = useState(true);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
   const [testPrompt, setTestPrompt] = useState('你好，请用一句话确认你能正常回复');
   const [testResult, setTestResult] = useState<ConnectionTestResult>();
+  const [wechatApiTest, setWechatApiTest] = useState<WechatApiTestResult>();
   useEffect(() => { loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败')); }, []);
   useEffect(() => {
     if (section !== 4) return;
@@ -163,7 +175,7 @@ export function Workspace({
       <h3>SaaS</h3>{field('Worker 地址', 'workerUrl')}{field('访问令牌', 'token', true)}
       {action('保存并授权文本接口', async () => { await authorize(settings); await storeSettings(settings); setStatus('配置已保存，文本接口权限已授予'); })}
       {action('保存并授权图片接口', async () => { await authorize(settings, true); await storeSettings(settings); setStatus('图片接口已授权并保存'); })}
-      {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '' }; await storeSettings(next); setSettings(next); setTestResult(undefined); setStatus('本地密钥已删除'); })}
+      {action('删除全部密钥', async () => { const next = { ...settings, key: '', imageKey: '', token: '', wechatAppSecret: '' }; await storeSettings(next); await clearWechatTokenCache().catch(() => undefined); setSettings(next); setTestResult(undefined); setWechatApiTest(undefined); setStatus('本地密钥已删除'); })}
       <div className="publish-box">
         <span className="control-label">模型连通性与测试对话</span>
         <p className="muted">连通性测试仅发送极短探测词（限制最多 16 个输出 Token，SaaS 模式消耗 0 额度）；也可发送一句短消息验证真实对话效果。</p>
@@ -188,6 +200,31 @@ export function Workspace({
           <p><strong>模型回复：</strong>{testResult.reply}</p>
         </div>}
       </div>
+    </article>
+    <article>
+      <h2>微信公众号开发者接口（可选 · 懒人直推草稿箱）</h2>
+      <p className="muted">配置后可直接将标题、作者、摘要、带内联样式的正文、自动转存的插图与封面一键推送到微信公众号「草稿箱」（绝不自动群发）。AppSecret 仅保存在本地浏览器；未配置或个人号受限时仍可免配置使用「填充到公众号编辑页」。</p>
+      {field('公众号 AppID（设置与开发 → 基本配置）', 'wechatAppId')}
+      {field('公众号 AppSecret（仅存本地）', 'wechatAppSecret', true)}
+      {field('默认作者名（≤ 8 字，网页填充与 API 推送共用）', 'wechatAuthor')}
+      {field('默认封面永久素材 media_id（可选，留空自动用配图或生成封面卡）', 'wechatDefaultThumbMediaId')}
+      {field('自有反代地址（可选，留空直连 https://api.weixin.qq.com）', 'wechatApiProxy')}
+      {action('保存并授权公众号接口', async () => {
+        await authorizeWechatApi(settings);
+        await storeSettings(settings);
+        await clearWechatTokenCache().catch(() => undefined);
+        setStatus('公众号开发者配置已保存并授予域名权限');
+      })}
+      {action('测试公众号接口连通性', async () => {
+        await authorizeWechatApi(settings);
+        await storeSettings(settings);
+        const res = await testWechatApiConnection(settings);
+        setWechatApiTest(res);
+        setStatus(`公众号草稿箱接口连通成功！耗时 ${res.latencyMs} ms · 当前草稿箱共有 ${res.draftCount} 篇草稿`);
+      })}
+      {wechatApiTest && <div className="test-receipt">
+        <small>微信公众号接口已连通 · 耗时 {wechatApiTest.latencyMs} ms · 草稿箱现有 {wechatApiTest.draftCount} 篇</small>
+      </div>}
     </article>
     <article>
       <h2>隐私授权与开源声明</h2>
@@ -257,36 +294,91 @@ export function Workspace({
         setStatus('已保存到本地内容库');
       })}
       <button onClick={() => download(output, 'virallens.md', 'text/markdown')}>Markdown</button><button onClick={() => download(toHtml(output), 'virallens.html', 'text/html')}>HTML</button><button onClick={() => download(output, 'virallens.txt')}>TXT</button>{action('复制纯文本', async () => { await navigator.clipboard.writeText(output); setStatus('已复制纯文本'); })}
-      <div className="publish-box">
-        <div className="row">
-          <span className="control-label">公众号一键填充（审核后手动发布）</span>
-          <select aria-label="公众号排版主题" style={{ width: 'auto', marginTop: 0, padding: '4px 8px' }} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
-            <option value="wechat-green">{WECHAT_THEME_LABELS['wechat-green']}</option>
-            <option value="minimal">{WECHAT_THEME_LABELS.minimal}</option>
-          </select>
-        </div>
-        {action('填充到公众号编辑页', async () => {
-          if (!output.trim()) throw new Error('请先填写稿件正文');
-          const tabs = await findWechatEditorTabs();
-          if (!tabs.length) {
-            await copyWechatRichText(output, wechatTheme);
-            setStatus('未检测到已打开的公众号图文编辑页；已将排版富文本复制到剪贴板，打开编辑页按 Ctrl+V 即可粘贴。');
-            return;
-          }
-          const result = await fillWechatEditorTab(tabs[0]!.tabId, output, wechatTheme);
-          if (result.ok) {
-            const parts = [result.filledTitle && '标题', result.filledDigest && '摘要', result.filledBody && '排版正文'].filter(Boolean).join('、');
-            setStatus(`已填充${parts || '内容'}到公众号编辑页（未自动发布），请核对配图后手动发布。${result.warnings.join(' ')}`);
-          } else {
-            setStatus(result.warnings.join(' ') || '填充失败，请重试。');
-          }
-        })}
-        {action('复制公众号富文本', async () => {
-          if (!output.trim()) throw new Error('请先填写稿件正文');
-          await copyWechatRichText(output, wechatTheme);
-          setStatus('已复制公众号排版富文本，切到公众号编辑器按 Ctrl+V 即可粘贴。');
-        })}
-      </div>
+      {(() => {
+        const availableImages = Array.from(new Set([
+          ...(image ? [image] : []),
+          ...(openedRecord?.original?.images ?? []),
+          ...notes.flatMap(n => n.images),
+        ].filter(Boolean))).slice(0, 6);
+        const draftOptions = {
+          author: settings.wechatAuthor,
+          images: autoInsertImages ? availableImages : [],
+          stripAuxNotes,
+        };
+        const coverSourceLabel: Record<string, string> = {
+          'local-file': '本地选择封面',
+          'ai-or-url': 'AI 生成封面',
+          'article-image': '正文首图',
+          'default-media-id': '默认永久素材',
+          'auto-card': '自动生成标题封面卡',
+        };
+        return <div className="publish-box">
+          <div className="row">
+            <span className="control-label">公众号懒人发布（标题 · 作者 · 排版 · 插图）</span>
+            <select aria-label="公众号排版主题" style={{ width: 'auto', marginTop: 0, padding: '4px 8px' }} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
+              <option value="wechat-green">{WECHAT_THEME_LABELS['wechat-green']}</option>
+              <option value="minimal">{WECHAT_THEME_LABELS.minimal}</option>
+            </select>
+          </div>
+          <label><input type="checkbox" checked={autoInsertImages} onChange={e => setAutoInsertImages(e.target.checked)} />自动插入可用配图到正文（当前可用 {availableImages.length} 张）</label>
+          <label><input type="checkbox" checked={stripAuxNotes} onChange={e => setStripAuxNotes(e.target.checked)} />自动剔除文末「封面文案 / 配图建议」内部备注</label>
+          <label>自定义封面图（可选，API 推送不选时自动用配图或生成封面卡）
+            <input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => setCoverFile(e.target.files?.[0] ?? null)} />
+          </label>
+          {coverFile && <p className="muted">已选本地封面：{coverFile.name}</p>}
+          {action('填充到公众号编辑页（免开发者配置）', async () => {
+            if (!output.trim()) throw new Error('请先填写稿件正文');
+            const tabs = await findWechatEditorTabs();
+            if (!tabs.length) {
+              await copyWechatRichText(output, wechatTheme, draftOptions);
+              setStatus('未检测到已打开的公众号图文编辑页；已将排版富文本复制到剪贴板，打开编辑页按 Ctrl+V 即可粘贴。', 'warning');
+              return;
+            }
+            const result = await fillWechatEditorTab(tabs[0]!.tabId, output, wechatTheme, draftOptions);
+            if (result.ok) {
+              const parts = [
+                result.filledTitle && '标题',
+                result.filledAuthor && '作者',
+                result.filledDigest && '摘要',
+                result.filledBody && '排版正文',
+              ].filter(Boolean).join('、');
+              const extras = [
+                result.insertedImages > 0 && `已自动插入 ${result.insertedImages} 张配图`,
+                result.strippedMetaNotes && '已剔除内部配图备注',
+              ].filter(Boolean).join('，');
+              const msg = `已填充${parts || '内容'}到公众号编辑页${extras ? `（${extras}）` : ''}，未自动发布。${result.warnings.join(' ')}`;
+              setStatus(msg, result.filledBody ? 'success' : 'warning');
+            } else {
+              setStatus(result.warnings.join(' ') || '填充失败，请重试。', 'warning');
+            }
+          })}
+          {action('一键推送到公众号草稿箱（官方 API）', async () => {
+            if (!output.trim()) throw new Error('请先填写稿件正文');
+            if (!hasWechatApiConfig(settings)) {
+              throw new Error('请先到顶部「AI 设置 → 微信公众号开发者接口」填写 AppID 与 AppSecret；或直接点击上方免配置的「填充到公众号编辑页」。');
+            }
+            await authorizeWechatApi(settings);
+            const res = await pushDraftToWechatApi(settings, output, {
+              theme: wechatTheme,
+              extraImages: autoInsertImages ? availableImages : [],
+              coverFile,
+              coverUrl: image,
+              sourceUrl: outputSource,
+              stripAuxNotes,
+            });
+            const warnText = res.warnings.length ? ` 注意：${res.warnings.join(' ')}` : '';
+            setStatus(
+              `已推送成品草稿到微信公众号「草稿箱」（标题：${res.title} · 封面：${coverSourceLabel[res.coverSource] ?? res.coverSource} · 转存插图 ${res.uploadedImages} 张，未自动发布）。请刷新公众号草稿箱预览后发布。${warnText}`,
+              res.warnings.length ? 'warning' : 'success',
+            );
+          })}
+          {action('复制公众号富文本', async () => {
+            if (!output.trim()) throw new Error('请先填写稿件正文');
+            await copyWechatRichText(output, wechatTheme, draftOptions);
+            setStatus('已复制公众号排版富文本（含样式与插图），切到公众号编辑器正文区按 Ctrl+V 即可粘贴。', 'success');
+          })}
+        </div>;
+      })()}
     </article>}
     <p role="status" className="status">{status}</p>
   </div>;

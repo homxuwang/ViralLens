@@ -30,6 +30,7 @@ import {
 } from '../lib/privacy';
 import { completeOnboarding, loadOnboarding, shouldShowOnboarding } from '../lib/onboarding';
 import { library } from '../lib/storage';
+import { loadSettings } from '../lib/ai';
 import type { WechatTheme } from '../lib/export';
 import {
   fillWechatEditorTab,
@@ -37,6 +38,7 @@ import {
   WECHAT_THEME_LABELS,
   type WechatEditorTab,
 } from '../lib/wechat-publish';
+import { authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
 
 const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
 const actions: QuickAction[] = ['rewrite', 'summarize'];
@@ -66,6 +68,7 @@ export function App() {
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
   const [notice, setNotice] = useState<NoticeItem | null>(null);
+  const [wechatApiReady, setWechatApiReady] = useState(false);
 
   const consentGranted = consent ? isConsentCurrent(consent) : false;
 
@@ -143,6 +146,7 @@ export function App() {
     if (!consentGranted) return;
     void refresh();
     void scanWechatTabs();
+    void loadSettings().then(s => setWechatApiReady(hasWechatApiConfig(s))).catch(() => setWechatApiReady(false));
     void loadOnboarding()
       .then(state => {
         if (shouldShowOnboarding(state)) {
@@ -152,6 +156,11 @@ export function App() {
       })
       .catch(() => undefined);
   }, [consentGranted]);
+
+  useEffect(() => {
+    if (!consentGranted || section !== 0) return;
+    void loadSettings().then(s => setWechatApiReady(hasWechatApiConfig(s))).catch(() => setWechatApiReady(false));
+  }, [consentGranted, section]);
 
   async function handleAcceptConsent() {
     const next = await acceptPrivacyConsent();
@@ -198,13 +207,21 @@ export function App() {
   const pageBadge = isGenericWeb ? '网页内容（通用解析）' : context.label;
   const levelMeta = LEVEL_DESCRIPTIONS[quickAction][rewriteLevel];
   const hasWechatEditor = targetPlatform === 'wechat' && selectedWechatTabId !== undefined;
+  const hasWechatApi = targetPlatform === 'wechat' && wechatApiReady;
 
-  async function transformCurrentPage(fillToWechat = false) {
+  async function transformCurrentPage(mode: 'save' | 'fill-editor' | 'push-api' = 'save') {
     if (!page || !readyToTransform || rewriting) return;
     setRewriting(true);
     setRewriteError('');
     setOpenedNotice(undefined);
-    pushNotice(fillToWechat ? '正在解析原帖、生成稿件并填充到公众号编辑页…' : '正在解析当前页面并调用模型生成…', 'loading');
+    pushNotice(
+      mode === 'push-api'
+        ? '正在解析原帖、生成稿件并自动上传插图推送到公众号草稿箱…'
+        : mode === 'fill-editor'
+          ? '正在解析原帖、生成稿件并填充到公众号编辑页…'
+          : '正在解析当前页面并调用模型生成…',
+      'loading',
+    );
     try {
       const id = await quickRewrite(page.url, {
         action: quickAction,
@@ -214,23 +231,40 @@ export function App() {
       });
       let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
       let popupTone: NoticeTone = 'success';
-      if (fillToWechat && selectedWechatTabId !== undefined) {
-        const saved = await library.records.get(id);
-        if (saved) {
-          const fillResult = await fillWechatEditorTab(selectedWechatTabId, saved.body, wechatTheme);
-          if (fillResult.ok) {
-            const parts = [
-              fillResult.filledTitle && '标题',
-              fillResult.filledDigest && '摘要',
-              fillResult.filledBody && '排版正文',
-            ].filter(Boolean).join('、');
-            popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布），请审核并补充配图后手动发布。${fillResult.warnings.join(' ')}`;
-            popupTone = fillResult.filledBody ? 'success' : 'warning';
-          } else {
-            popupMsg = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;
-            popupTone = 'warning';
-          }
+      const saved = await library.records.get(id);
+      if (saved && mode === 'fill-editor' && selectedWechatTabId !== undefined) {
+        const settings = await loadSettings();
+        const fillResult = await fillWechatEditorTab(selectedWechatTabId, saved.body, wechatTheme, {
+          author: settings.wechatAuthor,
+          images: saved.original?.images ?? [],
+          stripAuxNotes: true,
+        });
+        if (fillResult.ok) {
+          const parts = [
+            fillResult.filledTitle && '标题',
+            fillResult.filledAuthor && '作者',
+            fillResult.filledDigest && '摘要',
+            fillResult.filledBody && '排版正文',
+          ].filter(Boolean).join('、');
+          const imgHint = fillResult.insertedImages > 0 ? `，已自动插入 ${fillResult.insertedImages} 张配图` : '';
+          popupMsg = `已自动填充${parts || '内容'}到公众号编辑页（未自动发布${imgHint}），请审核后手动发布。${fillResult.warnings.join(' ')}`;
+          popupTone = fillResult.filledBody ? 'success' : 'warning';
+        } else {
+          popupMsg = `稿件已保存到本地，但未能直接写入编辑器：${fillResult.warnings.join(' ')}`;
+          popupTone = 'warning';
         }
+      } else if (saved && mode === 'push-api') {
+        const settings = await loadSettings();
+        await authorizeWechatApi(settings);
+        const res = await pushDraftToWechatApi(settings, saved.body, {
+          theme: wechatTheme,
+          extraImages: saved.original?.images ?? [],
+          sourceUrl: saved.sourceUrl,
+          stripAuxNotes: true,
+        });
+        const warnText = res.warnings.length ? ` 注意：${res.warnings.join(' ')}` : '';
+        popupMsg = `已自动生成并推送成品草稿到公众号「草稿箱」（转存插图 ${res.uploadedImages} 张，未自动发布），请前往草稿箱预览后发布。${warnText}`;
+        popupTone = res.warnings.length ? 'warning' : 'success';
       }
       setOpenedDraftId(id);
       setOpenedNotice(popupMsg);
@@ -322,12 +356,17 @@ export function App() {
           <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder={context.kind === 'repo' ? '如：侧重非程序员也能看懂、重点讲部署门槛、控制在 1000 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'} /></label>
           {canTransform ? (
             <>
+              {hasWechatApi && (
+                <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('push-api')} disabled={!readyToTransform || rewriting}>
+                  {rewriting ? '正在生成并推送到公众号草稿箱…' : context.kind === 'repo' ? '一键整理开源推荐并直推公众号草稿箱（API）' : `一键${ACTION_LABELS[quickAction]}并直推公众号草稿箱（API）`}
+                </button>
+              )}
               {hasWechatEditor && (
-                <button type="button" className="primary-btn" onClick={() => void transformCurrentPage(true)} disabled={!readyToTransform || rewriting}>
+                <button type="button" className={hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('fill-editor')} disabled={!readyToTransform || rewriting}>
                   {rewriting ? '正在生成并填充到公众号…' : context.kind === 'repo' ? '一键整理开源推荐并填充到公众号编辑页' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
                 </button>
               )}
-              <button type="button" className={hasWechatEditor ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage(false)} disabled={!readyToTransform || rewriting}>
+              <button type="button" className={hasWechatEditor || hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('save')} disabled={!readyToTransform || rewriting}>
                 {rewriting ? '正在解析并生成…' : context.kind === 'repo' ? `一键整理为${TARGET_LABELS[targetPlatform]}推荐并保存` : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
               </button>
             </>

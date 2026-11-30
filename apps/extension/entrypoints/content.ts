@@ -22,6 +22,7 @@ export default defineContentScript({
           respond({
             ok: false,
             filledTitle: false,
+            filledAuthor: false,
             filledDigest: false,
             filledBody: false,
             method: 'none',
@@ -30,7 +31,7 @@ export default defineContentScript({
           return;
         }
         try { respond(fillWechatEditorInDocument(document, message.payload as WechatPublishPayload, location.href)); }
-        catch (e) { respond({ ok: false, filledTitle: false, filledDigest: false, filledBody: false, method: 'none', warnings: [e instanceof Error ? e.message : '填充失败'] }); }
+        catch (e) { respond({ ok: false, filledTitle: false, filledAuthor: false, filledDigest: false, filledBody: false, method: 'none', warnings: [e instanceof Error ? e.message : '填充失败'] }); }
       }
     });
   },

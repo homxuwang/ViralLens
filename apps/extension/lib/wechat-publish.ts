@@ -4,10 +4,20 @@ import { toWechatHtml, type WechatTheme } from './export';
 export interface WechatPublishPayload {
   title: string;
   titleTruncated: boolean;
+  author: string;
   digest: string;
   bodyMarkdown: string;
   bodyHtml: string;
   bodyText: string;
+  images: string[];
+  insertedImages: number;
+  strippedMetaNotes: boolean;
+}
+
+export interface WechatDraftOptions {
+  author?: string;
+  images?: string[];
+  stripAuxNotes?: boolean;
 }
 
 export interface WechatEditorTab {
@@ -20,6 +30,7 @@ export interface WechatEditorTab {
 export interface WechatFillResult {
   ok: boolean;
   filledTitle: boolean;
+  filledAuthor: boolean;
   filledDigest: boolean;
   filledBody: boolean;
   method: 'paste' | 'dom' | 'none';
@@ -79,34 +90,133 @@ function cleanLine(raw: string): string {
     .trim();
 }
 
-export function parseWechatDraft(markdown: string, theme: WechatTheme = 'wechat-green'): WechatPublishPayload {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+function safeHttpImageUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractMarkdownImageUrls(markdown: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const match of markdown.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    const href = safeHttpImageUrl(match[1] ?? '');
+    if (href && !seen.has(href)) {
+      seen.add(href);
+      urls.push(href);
+    }
+  }
+  return urls;
+}
+
+export function injectImagesIntoMarkdown(markdown: string, extraImages: string[]): { markdown: string; insertedCount: number } {
+  const existing = new Set(extractMarkdownImageUrls(markdown));
+  const candidates = extraImages
+    .map(url => safeHttpImageUrl(url))
+    .filter((url): url is string => Boolean(url && !existing.has(url)))
+    .filter((url, idx, arr) => arr.indexOf(url) === idx)
+    .slice(0, 6);
+
+  if (!candidates.length) return { markdown, insertedCount: 0 };
+
+  const blocks = markdown.replace(/\r\n?/g, '\n').split(/\n{2,}/).filter(b => b.trim());
+  if (!blocks.length) {
+    return {
+      markdown: candidates.map((url, idx) => `![插图 ${idx + 1}](${url})`).join('\n\n'),
+      insertedCount: candidates.length,
+    };
+  }
+
+  const out: string[] = [];
+  const step = Math.max(1, Math.floor(blocks.length / (candidates.length + 1)));
+  let imgIdx = 0;
+
+  for (let i = 0; i < blocks.length; i++) {
+    out.push(blocks[i]!);
+    const shouldInsert = imgIdx < candidates.length && ((i + 1) % step === 0 || i === blocks.length - 1);
+    if (shouldInsert) {
+      out.push(`![插图 ${imgIdx + 1}](${candidates[imgIdx]!})`);
+      imgIdx++;
+    }
+  }
+  while (imgIdx < candidates.length) {
+    out.push(`![插图 ${imgIdx + 1}](${candidates[imgIdx]!})`);
+    imgIdx++;
+  }
+
+  return { markdown: out.join('\n\n'), insertedCount: candidates.length };
+}
+
+function stripTrailingAuxNotes(lines: string[]): { lines: string[]; stripped: boolean } {
+  const result: string[] = [];
+  let skipping = false;
+  let stripped = false;
+  const auxHeaderRe = /^(?:\*\*|#{1,4}\s*)?(?:封面文案|配图建议|封面图建议)(?:\*\*)?\s*[:：]?/;
+  const nextSectionRe = /^(?:#{1,4}\s+|\*\*(?:[^*]+)\*\*\s*[:：])/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const trimmed = line.trim();
+    if (auxHeaderRe.test(trimmed)) {
+      skipping = true;
+      stripped = true;
+      continue;
+    }
+    if (skipping) {
+      if (!trimmed) {
+        continue;
+      }
+      if (nextSectionRe.test(trimmed) && !auxHeaderRe.test(trimmed)) {
+        skipping = false;
+        result.push(line);
+      }
+      continue;
+    }
+    result.push(line);
+  }
+  return { lines: result, stripped };
+}
+
+export function parseWechatDraft(
+  markdown: string,
+  theme: WechatTheme = 'wechat-green',
+  options: WechatDraftOptions = {},
+): WechatPublishPayload {
+  const rawLines = markdown.replace(/\r\n?/g, '\n').split('\n');
   let title = '';
   let digest = '';
   const bodyLines: string[] = [];
   let titleConsumed = false;
   let digestConsumed = false;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? '';
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i] ?? '';
     const trimmed = line.trim();
 
     if (!titleConsumed && trimmed) {
-      const explicitTitle = trimmed.match(/^(?:\*\*|#+)?\s*标题(?:\*\*)?\s*[:：]\s*(.+)$/);
+      const explicitTitle = trimmed.match(/^(?:\*\*|#+)?\s*(?:标题|文章标题)(?:\*\*)?\s*[:：]\s*(.+)$/);
       if (explicitTitle?.[1]) {
         title = cleanLine(explicitTitle[1]);
         titleConsumed = true;
         continue;
       }
-      if (/^#\s+/.test(trimmed)) {
+      if (/^#{1,2}\s+/.test(trimmed) && bodyLines.length === 0) {
+        title = cleanLine(trimmed);
+        titleConsumed = true;
+        continue;
+      }
+      if (bodyLines.length === 0 && !/^(?:>|[-*+]\s|\d+\.\s|!\[|```)/.test(trimmed) && trimmed.length <= 72) {
         title = cleanLine(trimmed);
         titleConsumed = true;
         continue;
       }
     }
 
-    if (!digestConsumed && i < 10 && trimmed) {
-      const explicitDigest = trimmed.match(/^(?:>\s*)?(?:\*\*|#+)?\s*(?:摘要|导语摘要)(?:\*\*)?\s*[:：]\s*(.+)$/);
+    if (!digestConsumed && i < 12 && trimmed) {
+      const explicitDigest = trimmed.match(/^(?:>\s*)?(?:\*\*|#+)?\s*(?:摘要|导语摘要|文章摘要)(?:\*\*)?\s*[:：]\s*(.+)$/);
       if (explicitDigest?.[1]) {
         digest = cleanLine(explicitDigest[1]);
         digestConsumed = true;
@@ -122,20 +232,38 @@ export function parseWechatDraft(markdown: string, theme: WechatTheme = 'wechat-
     title = firstNonEmpty ? cleanLine(firstNonEmpty) : '未命名文章';
   }
 
+  const auxResult = options.stripAuxNotes === false
+    ? { lines: bodyLines, stripped: false }
+    : stripTrailingAuxNotes(bodyLines);
+
   const titleTruncated = title.length > 64;
   const safeTitle = titleTruncated ? title.slice(0, 64) : title;
+  const safeAuthor = (options.author ?? '').trim().slice(0, 8);
   const safeDigest = digest.length > 120 ? digest.slice(0, 120) : digest;
-  const bodyMarkdown = bodyLines.join('\n').trim() || markdown.trim();
+
+  let bodyMarkdown = auxResult.lines.join('\n').trim() || markdown.trim();
+  let insertedImages = 0;
+  if (options.images?.length) {
+    const injected = injectImagesIntoMarkdown(bodyMarkdown, options.images);
+    bodyMarkdown = injected.markdown;
+    insertedImages = injected.insertedCount;
+  }
+
+  const images = extractMarkdownImageUrls(bodyMarkdown);
   const bodyHtml = toWechatHtml(bodyMarkdown, theme);
   const bodyText = bodyMarkdown.replace(/^#{1,4}\s+/gm, '').replace(/\*\*([^*]+)\*\*/g, '$1').trim();
 
   return {
     title: safeTitle,
     titleTruncated,
+    author: safeAuthor,
     digest: safeDigest,
     bodyMarkdown,
     bodyHtml,
     bodyText,
+    images,
+    insertedImages,
+    strippedMetaNotes: auxResult.stripped,
   };
 }
 
@@ -163,6 +291,72 @@ function isSearchInput(el: Element): boolean {
   return Boolean(el.closest('.weui-desktop-search, [class*="search" i], [role="search"]'));
 }
 
+function isEditableElement(el: HTMLElement): boolean {
+  return el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+}
+
+function getOwnHint(el: Element): string {
+  return `${el.id} ${el.className?.toString() ?? ''} ${el.getAttribute('name') ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''} ${el.getAttribute('aria-label') ?? ''}`;
+}
+
+function getTightContainerContext(el: Element): { text: string; attrs: string } {
+  let node: Element | null = el;
+  let text = '';
+  let attrs = getOwnHint(el);
+  for (let depth = 0; depth < 3 && node?.parentElement; depth++) {
+    const parent: HTMLElement = node.parentElement;
+    if (parent.tagName === 'BODY' || parent.tagName === 'HTML') break;
+    const editableCount = parent.querySelectorAll('[contenteditable="true"]').length;
+    if (editableCount > 1) break;
+    const parentText = (parent.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (parentText.length > 260) break;
+    text += ` ${parentText}`;
+    attrs += ` ${parent.id} ${parent.className?.toString() ?? ''}`;
+    node = parent;
+  }
+  return { text, attrs };
+}
+
+function findAnchorElement(doc: Document, pattern: RegExp): HTMLElement | null {
+  const all = Array.from(doc.querySelectorAll<HTMLElement>('span, div, p, label, input, textarea'));
+  let best: HTMLElement | null = null;
+  let bestLen = Infinity;
+  for (const el of all) {
+    const ph = `${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
+    if (pattern.test(ph)) return el;
+    const txt = (el.textContent ?? '').trim();
+    if (txt && txt.length < 40 && pattern.test(txt) && txt.length < bestLen) {
+      best = el;
+      bestLen = txt.length;
+    }
+  }
+  return best;
+}
+
+function safeRect(el: Element | null): { top: number; bottom: number; height: number } {
+  if (!el || typeof el.getBoundingClientRect !== 'function') return { top: 0, bottom: 0, height: 0 };
+  const r = el.getBoundingClientRect();
+  return { top: r.top, bottom: r.bottom, height: r.height };
+}
+
+function isTitleLikeEditable(el: HTMLElement): boolean {
+  if (isSearchInput(el)) return false;
+  const own = getOwnHint(el);
+  if (/请在这里输入标题|输入标题|\btitle\b|title_input|appmsg_title/i.test(own)) return true;
+  const ctx = getTightContainerContext(el);
+  if (/从这里开始写正文/.test(ctx.text)) return false;
+  return /请在这里输入标题|输入标题|\b0\s*\/\s*64\b/.test(ctx.text) || /title_area|title_input|appmsg_title|js_title/i.test(ctx.attrs);
+}
+
+function isAuthorLikeEditable(el: HTMLElement): boolean {
+  if (isSearchInput(el)) return false;
+  const own = getOwnHint(el);
+  if (/请输入作者|输入作者|\bauthor\b|author_input|appmsg_author/i.test(own)) return true;
+  const ctx = getTightContainerContext(el);
+  if (/从这里开始写正文/.test(ctx.text)) return false;
+  return /请输入作者|输入作者|\b0\s*\/\s*8\b/.test(ctx.text) || /author_area|author_input|appmsg_author|js_author/i.test(ctx.attrs);
+}
+
 function findWechatTitleInput(doc: Document): HTMLElement | null {
   const inputs = Array.from(doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
     '#title, textarea#title, input#title, textarea[placeholder="请在这里输入标题"], input[placeholder="请在这里输入标题"], textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
@@ -170,37 +364,63 @@ function findWechatTitleInput(doc: Document): HTMLElement | null {
   const foundInput = inputs.find(el => !isSearchInput(el));
   if (foundInput) return foundInput;
 
-  const editableTitle = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable="true"]')).find(el => {
-    if (isSearchInput(el)) return false;
-    const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-    return /请在这里输入标题|输入标题|^title$/i.test(hint);
-  });
-  return editableTitle ?? null;
+  const editables = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable="true"]')).filter(el => !isSearchInput(el));
+  const matched = editables.find(el => isTitleLikeEditable(el));
+  if (matched) return matched;
+
+  // Geometry fallback: if an editable sits strictly above the "请输入作者" anchor, it is the title box.
+  const authorAnchor = findAnchorElement(doc, /请输入作者/);
+  const authorRect = safeRect(authorAnchor);
+  if (authorRect.height > 0 && authorRect.top > 0) {
+    const aboveAuthor = editables.find(el => {
+      const r = safeRect(el);
+      return r.height > 0 && r.bottom <= authorRect.top + 8;
+    });
+    if (aboveAuthor) return aboveAuthor;
+  }
+  return null;
+}
+
+function findWechatAuthorInput(doc: Document, titleEl: HTMLElement | null): HTMLElement | null {
+  const inputs = Array.from(doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#author, input#author, textarea#author, input[placeholder="请输入作者"], textarea[placeholder="请输入作者"], input[placeholder*="输入作者"], textarea[placeholder*="输入作者"]',
+  ));
+  const foundInput = inputs.find(el => el !== titleEl && !isSearchInput(el));
+  if (foundInput) return foundInput;
+
+  const editables = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable="true"]'))
+    .filter(el => el !== titleEl && !isSearchInput(el));
+  return editables.find(el => isAuthorLikeEditable(el)) ?? null;
 }
 
 function findWechatDigestInput(doc: Document): HTMLInputElement | HTMLTextAreaElement | null {
   const candidates = Array.from(doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
+    '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，不填写则默认抓取正文"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
   ));
   return candidates.find(el => !isSearchInput(el)) ?? null;
 }
 
-function isEditableElement(el: HTMLElement): boolean {
-  return el.isContentEditable || el.getAttribute('contenteditable') === 'true';
-}
+function findWechatBodyEditor(doc: Document, titleEl?: HTMLElement | null, authorEl?: HTMLElement | null): HTMLElement | null {
+  const resolvedTitle = titleEl === undefined ? findWechatTitleInput(doc) : titleEl;
+  const resolvedAuthor = authorEl === undefined ? findWechatAuthorInput(doc, resolvedTitle) : authorEl;
+  const authorAnchor = findAnchorElement(doc, /请输入作者/);
+  const bodyAnchor = findAnchorElement(doc, /从这里开始写正文/);
+  const authorRect = safeRect(resolvedAuthor ?? authorAnchor);
+  const titleRect = safeRect(resolvedTitle);
+  const bodyAnchorRect = safeRect(bodyAnchor);
 
-function findWechatBodyEditor(doc: Document): HTMLElement | null {
-  const prioritySelectors = [
-    '.ProseMirror[contenteditable="true"]',
-    '.edui-body-container[contenteditable="true"]',
-    '#edui1_contentplaceholder [contenteditable="true"]',
-    '.edui-editor-iframeholder [contenteditable="true"]',
-    '#js_pm_editor_area [contenteditable="true"]',
-    '[data-testid="editor"] [contenteditable="true"]',
-  ];
-  for (const selector of prioritySelectors) {
-    const el = doc.querySelector<HTMLElement>(selector);
-    if (el && isEditableElement(el)) return el;
+  const candidates: { el: HTMLElement; fromFrame: boolean; idx: number }[] = [];
+  const seen = new Set<HTMLElement>();
+  const add = (el: HTMLElement | null, fromFrame = false) => {
+    if (!el || seen.has(el) || !isEditableElement(el)) return;
+    seen.add(el);
+    candidates.push({ el, fromFrame, idx: candidates.length });
+  };
+
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>(
+    '#js_pm_editor_area [contenteditable="true"], #edui1_contentplaceholder [contenteditable="true"], .edui-body-container[contenteditable="true"], .edui-editor-iframeholder [contenteditable="true"], .ProseMirror[contenteditable="true"], [data-testid="editor"] [contenteditable="true"], [contenteditable="true"]',
+  ))) {
+    add(el, false);
   }
 
   // Classic UEditor or iframe-hosted WeChat editor.
@@ -211,32 +431,59 @@ function findWechatBodyEditor(doc: Document): HTMLElement | null {
     try {
       const frameDoc = frame.contentDocument;
       if (!frameDoc) continue;
-      const body = frameDoc.body;
-      if (body && isEditableElement(body)) return body;
-      const nested = frameDoc.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"], [contenteditable="true"]');
-      if (nested && isEditableElement(nested)) return nested;
+      if (frameDoc.body && isEditableElement(frameDoc.body)) add(frameDoc.body, true);
+      for (const nested of Array.from(frameDoc.querySelectorAll<HTMLElement>('.ProseMirror[contenteditable="true"], [contenteditable="true"]'))) {
+        add(nested, true);
+      }
     } catch {
       // Ignore cross-origin iframes.
     }
   }
 
-  // Fallback for newer WeChat MP editors whose class names may be hashed.
-  const titleEl = findWechatTitleInput(doc);
-  const isMetaField = (el: HTMLElement) => {
-    const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-    return /作者|author|标题|title/i.test(hint);
-  };
-  const editables = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable="true"]'))
-    .filter(el => el !== titleEl && !isSearchInput(el) && !isMetaField(el));
-  const bodyByHint = editables.find(el => {
-    const hint = `${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''} ${el.className} ${el.textContent?.slice(0, 30) ?? ''}`;
-    return /正文|从这里开始写正文|ProseMirror|edui|editor|content/i.test(hint);
-  });
-  if (bodyByHint) return bodyByHint;
-  return editables[0] ?? null;
+  let best: { el: HTMLElement; score: number } | null = null;
+  for (const { el, fromFrame, idx } of candidates) {
+    if (el === resolvedTitle || el === resolvedAuthor) continue;
+    if (resolvedTitle && (el.contains(resolvedTitle) || resolvedTitle.contains(el))) continue;
+    if (resolvedAuthor && (el.contains(resolvedAuthor) || resolvedAuthor.contains(el))) continue;
+    if (isSearchInput(el) || isTitleLikeEditable(el) || isAuthorLikeEditable(el)) continue;
+
+    const r = fromFrame ? { top: 0, bottom: 0, height: 0 } : safeRect(el);
+    if (!fromFrame && authorRect.height > 0 && authorRect.top > 0 && r.height > 0 && r.bottom <= authorRect.top + 4) {
+      continue;
+    }
+    if (!fromFrame && titleRect.height > 0 && titleRect.bottom > 0 && r.height > 0 && r.top < titleRect.bottom - 4) {
+      continue;
+    }
+
+    let score = idx;
+    if (fromFrame || el.closest('#js_pm_editor_area, #edui1_contentplaceholder, .edui-body-container, .edui-editor-iframeholder')) {
+      score += 140;
+    }
+    const ownHint = `${getOwnHint(el)} ${el.textContent?.slice(0, 30) ?? ''}`;
+    const ctx = fromFrame ? { text: '', attrs: '' } : getTightContainerContext(el);
+    if (/从这里开始写正文|写正文|正文内容/.test(`${ownHint} ${ctx.text}`)) {
+      score += 120;
+    }
+    if (bodyAnchor && !fromFrame) {
+      if (el.contains(bodyAnchor) || bodyAnchor.parentElement?.contains(el)) score += 100;
+      else if (bodyAnchorRect.height > 0 && r.height > 0 && Math.abs(r.top - bodyAnchorRect.top) < 100) score += 80;
+    }
+    if (!fromFrame && authorRect.height > 0 && r.height > 0 && r.top >= authorRect.top) {
+      score += 60;
+    }
+    if (el.classList.contains('ProseMirror') || /edui|editor|rich_media|pm_editor/i.test(`${el.className} ${ctx.attrs}`)) {
+      score += 30;
+    }
+
+    if (!best || score > best.score) {
+      best = { el, score };
+    }
+  }
+
+  return best?.el ?? null;
 }
 
-function readTitleText(el: HTMLElement | null): string {
+function readPlainText(el: HTMLElement | null): string {
   if (!el) return '';
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
     return (el as HTMLInputElement | HTMLTextAreaElement).value.trim();
@@ -244,13 +491,34 @@ function readTitleText(el: HTMLElement | null): string {
   return el.textContent?.trim() ?? '';
 }
 
-function writeTitleElement(el: HTMLElement, value: string): boolean {
+function writePlainFieldElement(el: HTMLElement, value: string): boolean {
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
     return setFieldValue(el as HTMLInputElement | HTMLTextAreaElement, value);
   }
+  const targetDoc = el.ownerDocument;
+  const targetWin = targetDoc.defaultView;
   el.focus();
-  el.textContent = value;
-  el.dispatchEvent(new Event('input', { bubbles: true }));
+  try {
+    const sel = targetWin?.getSelection();
+    if (sel) {
+      const range = targetDoc.createRange();
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    if (typeof targetDoc.execCommand === 'function') {
+      targetDoc.execCommand('insertText', false, value);
+    }
+  } catch {
+    // Fall back to direct textContent assignment below.
+  }
+  if ((el.textContent ?? '').trim() !== value) {
+    el.textContent = value;
+    const evt = targetWin && typeof targetWin.InputEvent === 'function'
+      ? new targetWin.InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })
+      : new Event('input', { bubbles: true });
+    el.dispatchEvent(evt);
+  }
   el.dispatchEvent(new Event('change', { bubbles: true }));
   el.dispatchEvent(new Event('blur', { bubbles: true }));
   return (el.textContent ?? '').trim() === value;
@@ -259,7 +527,7 @@ function writeTitleElement(el: HTMLElement, value: string): boolean {
 function firstPlainTextSnippet(bodyText: string): string {
   const firstLine = bodyText
     .split('\n')
-    .map(line => line.replace(/^[\s>*#\-+]+|^\d+\.\s+/, '').replace(/[`*_~]/g, '').trim())
+    .map(line => line.replace(/^[\s>*#\-+]+|^\d+\.\s+/, '').replace(/[`*_~]/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim())
     .find(Boolean) ?? '';
   return firstLine.slice(0, 12);
 }
@@ -274,15 +542,15 @@ export function readWechatEditorContext(doc: Document, url: string) {
     };
   }
   const titleEl = findWechatTitleInput(doc);
-  const bodyEl = findWechatBodyEditor(doc);
+  const authorEl = findWechatAuthorInput(doc, titleEl);
+  const bodyEl = findWechatBodyEditor(doc, titleEl, authorEl);
   const urlMatches = isWechatEditorUrl(url);
-  // Require either a real rich-text body editor, or an explicit WeChat editor URL with a real title input.
   const isEditor = Boolean(bodyEl) || (urlMatches && Boolean(titleEl));
   return {
     isWechatEditor: isEditor,
     url,
     pageTitle: doc.title || '微信公众号图文编辑页',
-    currentDraftTitle: readTitleText(titleEl),
+    currentDraftTitle: readPlainText(titleEl),
   };
 }
 
@@ -299,6 +567,7 @@ export function fillWechatEditorInDocument(
     return {
       ok: false,
       filledTitle: false,
+      filledAuthor: false,
       filledDigest: false,
       filledBody: false,
       method: 'none',
@@ -309,6 +578,7 @@ export function fillWechatEditorInDocument(
     return {
       ok: false,
       filledTitle: false,
+      filledAuthor: false,
       filledDigest: false,
       filledBody: false,
       method: 'none',
@@ -316,12 +586,14 @@ export function fillWechatEditorInDocument(
     };
   }
 
-  const editor = findWechatBodyEditor(doc);
   const titleEl = findWechatTitleInput(doc);
+  const authorEl = findWechatAuthorInput(doc, titleEl);
+  const editor = findWechatBodyEditor(doc, titleEl, authorEl);
   if (!editor && !titleEl) {
     return {
       ok: false,
       filledTitle: false,
+      filledAuthor: false,
       filledDigest: false,
       filledBody: false,
       method: 'none',
@@ -331,9 +603,14 @@ export function fillWechatEditorInDocument(
 
   let filledTitle = false;
   if (titleEl && payload.title) {
-    filledTitle = writeTitleElement(titleEl, payload.title);
+    filledTitle = writePlainFieldElement(titleEl, payload.title);
   } else if (payload.title) {
     warnings.push('未定位到公众号标题输入框，请手动粘贴标题。');
+  }
+
+  let filledAuthor = false;
+  if (authorEl && payload.author) {
+    filledAuthor = writePlainFieldElement(authorEl, payload.author);
   }
 
   let filledDigest = false;
@@ -344,7 +621,7 @@ export function fillWechatEditorInDocument(
 
   let filledBody = false;
   let method: WechatFillResult['method'] = 'none';
-  if (editor) {
+  if (editor && editor !== titleEl && editor !== authorEl) {
     const targetDoc = editor.ownerDocument;
     const targetWin = targetDoc.defaultView;
     editor.focus();
@@ -413,12 +690,13 @@ export function fillWechatEditorInDocument(
       if (filledBody) method = 'dom';
     }
   } else {
-    warnings.push('未定位到公众号正文编辑器，已将富文本复制到剪贴板，请直接按 Ctrl+V 粘贴。');
+    warnings.push('未定位到公众号正文编辑器（已安全跳过避免误填标题栏），已将带排版富文本复制到剪贴板，请点击正文区按 Ctrl+V 粘贴。');
   }
 
   return {
     ok: filledTitle || filledBody,
     filledTitle,
+    filledAuthor,
     filledDigest,
     filledBody,
     method,
@@ -444,41 +722,16 @@ function probeWechatEditorInPage() {
       if (/搜索|search|查找|关键词/i.test(el.getAttribute('placeholder') ?? '')) return true;
       return Boolean(el.closest('.weui-desktop-search, [class*="search" i], [role="search"]'));
     };
-    const isMeta = (el: Element) => {
-      const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-      return /作者|author|标题|title/i.test(hint);
-    };
     const titleInput = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-      '#title, textarea#title, input#title, textarea[placeholder="请在这里输入标题"], input[placeholder="请在这里输入标题"], textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
+      '#title, textarea#title, input#title, textarea[placeholder*="输入标题"], input[placeholder*="输入标题"]',
     )).find(el => !isSearch(el)) ?? null;
-    const titleEditable = titleInput
-      ? null
-      : (Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).find(el => {
-          if (isSearch(el)) return false;
-          const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-          return /请在这里输入标题|输入标题|^title$/i.test(hint);
-        }) ?? null);
-    const titleEl: HTMLElement | null = titleInput ?? titleEditable;
-
-    let hasBody = Boolean(document.querySelector('.ProseMirror[contenteditable="true"], .edui-body-container[contenteditable="true"], #edui1_contentplaceholder [contenteditable="true"], #js_pm_editor_area [contenteditable="true"]'));
-    if (!hasBody) {
-      for (const frame of Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe'))) {
-        try {
-          const b = frame.contentDocument?.body;
-          if (b && (b.isContentEditable || b.getAttribute('contenteditable') === 'true')) { hasBody = true; break; }
-        } catch { /* ignore */ }
-      }
-    }
-    if (!hasBody) {
-      hasBody = Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).some(el => el !== titleEl && !isSearch(el) && !isMeta(el));
-    }
+    const hasEditable = Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).some(el => !isSearch(el));
     const urlIsEdit = parsed.pathname.startsWith('/cgi-bin/appmsg') && (/appmsg_edit/i.test(t) || action === 'edit' || action === 'create');
-    const currentDraftTitle = titleInput ? titleInput.value.trim() : (titleEditable?.textContent?.trim() ?? '');
     return {
-      isWechatEditor: hasBody || (urlIsEdit && Boolean(titleEl)),
+      isWechatEditor: hasEditable || (urlIsEdit && Boolean(titleInput)),
       url,
       pageTitle: document.title || '微信公众号图文编辑页',
-      currentDraftTitle,
+      currentDraftTitle: titleInput?.value?.trim() ?? '',
     };
   } catch {
     return { isWechatEditor: false, url, pageTitle: '', currentDraftTitle: '' };
@@ -493,10 +746,10 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
     const t = parsed.searchParams.get('t') ?? '';
     const action = parsed.searchParams.get('action') ?? '';
     if (parsed.protocol !== 'https:' || parsed.hostname !== 'mp.weixin.qq.com' || parsed.pathname.startsWith('/s') || parsed.pathname.startsWith('/cgi-bin/home') || parsed.pathname.startsWith('/cgi-bin/appmsgpublish') || /list/i.test(action) || /list/i.test(t)) {
-      return { ok: false, filledTitle: false, filledDigest: false, filledBody: false, method: 'none', warnings: ['当前标签页不是公众号图文编辑页，请切换到「写新图文」编辑页后重试。'] };
+      return { ok: false, filledTitle: false, filledAuthor: false, filledDigest: false, filledBody: false, method: 'none', warnings: ['当前标签页不是公众号图文编辑页，请切换到「写新图文」编辑页后重试。'] };
     }
   } catch {
-    return { ok: false, filledTitle: false, filledDigest: false, filledBody: false, method: 'none', warnings: ['无法识别当前页面地址。'] };
+    return { ok: false, filledTitle: false, filledAuthor: false, filledDigest: false, filledBody: false, method: 'none', warnings: ['无法识别当前页面地址。'] };
   }
 
   const isSearch = (el: Element) => {
@@ -504,9 +757,52 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
     if (/搜索|search|查找|关键词/i.test(el.getAttribute('placeholder') ?? '')) return true;
     return Boolean(el.closest('.weui-desktop-search, [class*="search" i], [role="search"]'));
   };
-  const isMeta = (el: Element) => {
-    const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-    return /作者|author|标题|title/i.test(hint);
+  const ownHint = (el: Element) => `${el.id} ${el.className?.toString() ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
+  const tightCtx = (el: Element) => {
+    let node: Element | null = el;
+    let text = '';
+    let attrs = ownHint(el);
+    for (let depth = 0; depth < 3 && node?.parentElement; depth++) {
+      const parent: HTMLElement = node.parentElement;
+      if (parent.tagName === 'BODY' || parent.tagName === 'HTML') break;
+      if (parent.querySelectorAll('[contenteditable="true"]').length > 1) break;
+      const t = (parent.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (t.length > 260) break;
+      text += ` ${t}`;
+      attrs += ` ${parent.id} ${parent.className?.toString() ?? ''}`;
+      node = parent;
+    }
+    return { text, attrs };
+  };
+  const findAnchor = (re: RegExp) => {
+    let best: HTMLElement | null = null;
+    let bestLen = Infinity;
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>('span, div, p, label, input, textarea'))) {
+      const ph = `${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
+      if (re.test(ph)) return el;
+      const txt = (el.textContent ?? '').trim();
+      if (txt && txt.length < 40 && re.test(txt) && txt.length < bestLen) { best = el; bestLen = txt.length; }
+    }
+    return best;
+  };
+  const rectOf = (el: Element | null) => {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return { top: 0, bottom: 0, height: 0 };
+    const r = el.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, height: r.height };
+  };
+  const isTitleLike = (el: HTMLElement) => {
+    if (isSearch(el)) return false;
+    if (/请在这里输入标题|输入标题|\btitle\b|title_input|appmsg_title/i.test(ownHint(el))) return true;
+    const ctx = tightCtx(el);
+    if (/从这里开始写正文/.test(ctx.text)) return false;
+    return /请在这里输入标题|输入标题|\b0\s*\/\s*64\b/.test(ctx.text) || /title_area|title_input|appmsg_title|js_title/i.test(ctx.attrs);
+  };
+  const isAuthorLike = (el: HTMLElement) => {
+    if (isSearch(el)) return false;
+    if (/请输入作者|输入作者|\bauthor\b|author_input|appmsg_author/i.test(ownHint(el))) return true;
+    const ctx = tightCtx(el);
+    if (/从这里开始写正文/.test(ctx.text)) return false;
+    return /请输入作者|输入作者|\b0\s*\/\s*8\b/.test(ctx.text) || /author_area|author_input|appmsg_author|js_author/i.test(ctx.attrs);
   };
   const setVal = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -517,70 +813,117 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return el.value === value;
   };
-  const writeTitle = (el: HTMLElement, value: string) => {
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      return setVal(el as HTMLInputElement | HTMLTextAreaElement, value);
-    }
+  const writePlain = (el: HTMLElement, value: string) => {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return setVal(el as HTMLInputElement | HTMLTextAreaElement, value);
     el.focus();
-    el.textContent = value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (typeof document.execCommand === 'function') document.execCommand('insertText', false, value);
+    } catch { /* fallback */ }
+    if ((el.textContent ?? '').trim() !== value) {
+      el.textContent = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return (el.textContent ?? '').trim() === value;
   };
 
+  const authorAnchor = findAnchor(/请输入作者/);
+  const bodyAnchor = findAnchor(/从这里开始写正文/);
+  const authorAnchorRect = rectOf(authorAnchor);
+  const bodyAnchorRect = rectOf(bodyAnchor);
+
+  const editables = Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).filter(el => !isSearch(el));
   const titleInput = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-    '#title, textarea#title, input#title, textarea[placeholder="请在这里输入标题"], input[placeholder="请在这里输入标题"], textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
+    '#title, textarea#title, input#title, textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
   )).find(el => !isSearch(el)) ?? null;
   const titleEl: HTMLElement | null = titleInput
-    ?? (Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]')).find(el => {
-      if (isSearch(el)) return false;
-      const hint = `${el.id} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''}`;
-      return /请在这里输入标题|输入标题|^title$/i.test(hint);
-    }) ?? null);
+    ?? editables.find(el => isTitleLike(el))
+    ?? (authorAnchorRect.height > 0 && authorAnchorRect.top > 0
+      ? (editables.find(el => { const r = rectOf(el); return r.height > 0 && r.bottom <= authorAnchorRect.top + 8; }) ?? null)
+      : null);
 
-  let editor: HTMLElement | null = document.querySelector<HTMLElement>(
-    '.ProseMirror[contenteditable="true"], .edui-body-container[contenteditable="true"], #edui1_contentplaceholder [contenteditable="true"], .edui-editor-iframeholder [contenteditable="true"], #js_pm_editor_area [contenteditable="true"], [data-testid="editor"] [contenteditable="true"]',
-  );
-  if (!editor) {
-    for (const frame of Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe'))) {
-      try {
-        const fd = frame.contentDocument;
-        if (!fd) continue;
-        if (fd.body && (fd.body.isContentEditable || fd.body.getAttribute('contenteditable') === 'true')) { editor = fd.body; break; }
-        const nested = fd.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"], [contenteditable="true"]');
-        if (nested) { editor = nested; break; }
-      } catch { /* ignore */ }
+  const authorInput = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#author, input#author, textarea#author, input[placeholder*="输入作者"], textarea[placeholder*="输入作者"]',
+  )).find(el => el !== titleEl && !isSearch(el)) ?? null;
+  const authorEl: HTMLElement | null = authorInput ?? (editables.find(el => el !== titleEl && isAuthorLike(el)) ?? null);
+
+  const authorRect = rectOf(authorEl ?? authorAnchor);
+  const titleRect = rectOf(titleEl);
+  const bodyCandidates: { el: HTMLElement; fromFrame: boolean; idx: number }[] = [];
+  const seen = new Set<HTMLElement>();
+  const addBody = (el: HTMLElement | null, fromFrame = false) => {
+    if (!el || seen.has(el) || !(el.isContentEditable || el.getAttribute('contenteditable') === 'true')) return;
+    seen.add(el);
+    bodyCandidates.push({ el, fromFrame, idx: bodyCandidates.length });
+  };
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>(
+    '#js_pm_editor_area [contenteditable="true"], #edui1_contentplaceholder [contenteditable="true"], .edui-body-container[contenteditable="true"], .ProseMirror[contenteditable="true"], [contenteditable="true"]',
+  ))) {
+    addBody(el, false);
+  }
+  for (const frame of Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe'))) {
+    try {
+      const fd = frame.contentDocument;
+      if (!fd) continue;
+      if (fd.body && (fd.body.isContentEditable || fd.body.getAttribute('contenteditable') === 'true')) addBody(fd.body, true);
+      for (const n of Array.from(fd.querySelectorAll<HTMLElement>('.ProseMirror[contenteditable="true"], [contenteditable="true"]'))) addBody(n, true);
+    } catch { /* ignore */ }
+  }
+
+  let bestBody: { el: HTMLElement; score: number } | null = null;
+  for (const { el, fromFrame, idx } of bodyCandidates) {
+    if (el === titleEl || el === authorEl) continue;
+    if (titleEl && (el.contains(titleEl) || titleEl.contains(el))) continue;
+    if (authorEl && (el.contains(authorEl) || authorEl.contains(el))) continue;
+    if (isSearch(el) || isTitleLike(el) || isAuthorLike(el)) continue;
+    const r = fromFrame ? { top: 0, bottom: 0, height: 0 } : rectOf(el);
+    if (!fromFrame && authorRect.height > 0 && authorRect.top > 0 && r.height > 0 && r.bottom <= authorRect.top + 4) continue;
+    if (!fromFrame && titleRect.height > 0 && titleRect.bottom > 0 && r.height > 0 && r.top < titleRect.bottom - 4) continue;
+
+    let score = idx;
+    if (fromFrame || el.closest('#js_pm_editor_area, #edui1_contentplaceholder, .edui-body-container, .edui-editor-iframeholder')) score += 140;
+    const ctx = fromFrame ? { text: '', attrs: '' } : tightCtx(el);
+    if (/从这里开始写正文|写正文|正文内容/.test(`${ownHint(el)} ${ctx.text}`)) score += 120;
+    if (bodyAnchor && !fromFrame) {
+      if (el.contains(bodyAnchor) || bodyAnchor.parentElement?.contains(el)) score += 100;
+      else if (bodyAnchorRect.height > 0 && r.height > 0 && Math.abs(r.top - bodyAnchorRect.top) < 100) score += 80;
     }
+    if (!fromFrame && authorRect.height > 0 && r.height > 0 && r.top >= authorRect.top) score += 60;
+    if (el.classList.contains('ProseMirror') || /edui|editor|rich_media|pm_editor/i.test(`${el.className} ${ctx.attrs}`)) score += 30;
+    if (!bestBody || score > bestBody.score) bestBody = { el, score };
   }
-  if (!editor) {
-    const editables = Array.from(document.querySelectorAll<HTMLElement>('[contenteditable="true"]'))
-      .filter(el => el !== titleEl && !isSearch(el) && !isMeta(el));
-    editor = editables.find(el => {
-      const hint = `${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''} ${el.className} ${el.textContent?.slice(0, 30) ?? ''}`;
-      return /正文|从这里开始写正文|ProseMirror|edui|editor|content/i.test(hint);
-    }) ?? editables[0] ?? null;
-  }
+  const editor = bestBody?.el ?? null;
 
   if (!editor && !titleEl) {
     const stats = `textarea:${document.querySelectorAll('textarea').length}, editable:${document.querySelectorAll('[contenteditable="true"]').length}, iframe:${document.querySelectorAll('iframe').length}`;
-    return { ok: false, filledTitle: false, filledDigest: false, filledBody: false, method: 'none', warnings: [`未在公众号编辑页中找到标题框或正文区（${stats}），请先点击一次正文区后重试。`] };
+    return { ok: false, filledTitle: false, filledAuthor: false, filledDigest: false, filledBody: false, method: 'none', warnings: [`未在公众号编辑页中找到标题框或正文区（${stats}），请先点击一次正文区后重试。`] };
   }
 
   let filledTitle = false;
-  if (titleEl && payload.title) filledTitle = writeTitle(titleEl, payload.title);
+  if (titleEl && payload.title) filledTitle = writePlain(titleEl, payload.title);
+
+  let filledAuthor = false;
+  if (authorEl && payload.author) filledAuthor = writePlain(authorEl, payload.author);
 
   let filledDigest = false;
   if (payload.digest) {
     const digestEl = Array.from(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-      '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
+      '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，不填写则默认抓取正文"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
     )).find(el => !isSearch(el));
     if (digestEl) filledDigest = setVal(digestEl, payload.digest);
   }
 
   let filledBody = false;
   let method: WechatFillResult['method'] = 'none';
-  if (editor) {
+  if (editor && editor !== titleEl && editor !== authorEl) {
     const targetDoc = editor.ownerDocument;
     const targetWin = targetDoc.defaultView;
     editor.focus();
@@ -589,7 +932,7 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
         const sel = targetWin?.getSelection();
         if (sel) {
           const range = targetDoc.createRange();
-          range.selectNodeContents(editor!);
+          range.selectNodeContents(editor);
           sel.removeAllRanges();
           sel.addRange(range);
         }
@@ -598,7 +941,7 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
     selectAll();
     const firstLine = payload.bodyText
       .split('\n')
-      .map(line => line.replace(/^[\s>*#\-+]+|^\d+\.\s+/, '').replace(/[`*_~]/g, '').trim())
+      .map(line => line.replace(/^[\s>*#\-+]+|^\d+\.\s+/, '').replace(/[`*_~]/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim())
       .find(Boolean) ?? '';
     const snippet = firstLine.slice(0, 12);
     if (targetWin && typeof targetWin.DataTransfer === 'function' && typeof targetWin.ClipboardEvent === 'function') {
@@ -630,14 +973,18 @@ function fillWechatEditorInPage(payload: WechatPublishPayload): WechatFillResult
       if (filledBody) method = 'dom';
     }
   } else {
-    warnings.push('未定位到公众号正文编辑器，已将富文本复制到剪贴板，请直接按 Ctrl+V 粘贴。');
+    warnings.push('未定位到公众号正文编辑器（已安全跳过避免误填标题栏），已将带排版富文本复制到剪贴板，请点击正文区按 Ctrl+V 粘贴。');
   }
 
-  return { ok: filledTitle || filledBody, filledTitle, filledDigest, filledBody, method, warnings };
+  return { ok: filledTitle || filledBody, filledTitle, filledAuthor, filledDigest, filledBody, method, warnings };
 }
 
-export async function copyWechatRichText(markdown: string, theme: WechatTheme = 'wechat-green'): Promise<void> {
-  const payload = parseWechatDraft(markdown, theme);
+export async function copyWechatRichText(
+  markdown: string,
+  theme: WechatTheme = 'wechat-green',
+  options: WechatDraftOptions = {},
+): Promise<void> {
+  const payload = parseWechatDraft(markdown, theme, options);
   if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     try {
       await navigator.clipboard.write([
@@ -655,7 +1002,6 @@ export async function copyWechatRichText(markdown: string, theme: WechatTheme = 
 }
 
 async function probeWechatTabs(tabs: { id?: number; active?: boolean; url?: string; windowId?: number }[]): Promise<WechatEditorTab[]> {
-  // Prioritize currently active tab first.
   const ordered = [...tabs].sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)));
   const results = await Promise.all(
     ordered.map(async tab => {
@@ -727,8 +1073,9 @@ export async function fillWechatEditorTab(
   tabId: number,
   markdown: string,
   theme: WechatTheme = 'wechat-green',
-): Promise<WechatFillResult & { copiedFallback: boolean }> {
-  const payload = parseWechatDraft(markdown, theme);
+  options: WechatDraftOptions = {},
+): Promise<WechatFillResult & { copiedFallback: boolean; insertedImages: number; strippedMetaNotes: boolean }> {
+  const payload = parseWechatDraft(markdown, theme, options);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let result: WechatFillResult | null = null;
   let transportError = '';
@@ -752,7 +1099,6 @@ export async function fillWechatEditorTab(
     clearTimeout(timer);
   }
 
-  // Fallback: directly inject into the WeChat editor tab via scripting.executeScript (works even if tab wasn't refreshed).
   if ((!result || !result.ok) && browser.scripting?.executeScript) {
     try {
       const exec = await browser.scripting.executeScript({
@@ -772,7 +1118,7 @@ export async function fillWechatEditorTab(
   let copiedFallback = false;
   if (!result || !result.filledBody) {
     try {
-      await copyWechatRichText(markdown, theme);
+      await copyWechatRichText(markdown, theme, options);
       copiedFallback = true;
     } catch {
       copiedFallback = false;
@@ -781,16 +1127,24 @@ export async function fillWechatEditorTab(
 
   if (result?.ok) {
     await browser.tabs.update(tabId, { active: true }).catch(() => undefined);
-    return { ...result, copiedFallback };
+    return {
+      ...result,
+      copiedFallback,
+      insertedImages: payload.insertedImages,
+      strippedMetaNotes: payload.strippedMetaNotes,
+    };
   }
 
   return {
     ok: false,
     filledTitle: result?.filledTitle ?? false,
+    filledAuthor: result?.filledAuthor ?? false,
     filledDigest: result?.filledDigest ?? false,
     filledBody: false,
     method: 'none',
     copiedFallback,
+    insertedImages: payload.insertedImages,
+    strippedMetaNotes: payload.strippedMetaNotes,
     warnings: [
       ...(result?.warnings ?? [`未能连接到公众号编辑页（${transportError || '请先按 F5 刷新公众号编辑页'}），请确认处于「写新图文」界面。`]),
       ...(copiedFallback ? ['已将排版好的富文本复制到剪贴板，请直接按 Ctrl+V 粘贴。'] : []),

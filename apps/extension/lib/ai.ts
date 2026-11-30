@@ -6,6 +6,8 @@ export const settingsSchema = z.object({
   endpoint: z.string().default('https://api.openai.com/v1'), key: z.string().default(''), model: z.string().default('gpt-4o-mini'),
   vision: z.boolean().default(false), imageEndpoint: z.string().default('https://api.openai.com/v1'), imageKey: z.string().default(''), imageModel: z.string().default('gpt-image-1'),
   workerUrl: z.string().default(''), token: z.string().default(''),
+  wechatAppId: z.string().default(''), wechatAppSecret: z.string().default(''), wechatAuthor: z.string().default(''),
+  wechatApiProxy: z.string().default(''), wechatDefaultThumbMediaId: z.string().default(''),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const defaults = settingsSchema.parse({});

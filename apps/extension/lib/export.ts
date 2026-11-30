@@ -56,7 +56,7 @@ function renderInline(raw: string, palette: ThemePalette): string {
   );
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match, alt: string, url: string) => {
     const href = safeHttpUrl(url.replace(/&amp;/g, '&'));
-    return href ? stash(`<img src="${escapeHtml(href)}" alt="${alt}" style="max-width:100%;border-radius:6px;margin:8px 0">`) : match;
+    return href ? stash(`<img src="${escapeHtml(href)}" alt="${alt}" style="max-width:100%;height:auto;border-radius:8px;margin:12px auto;display:block">`) : match;
   });
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label: string, url: string) => {
     const href = safeHttpUrl(url.replace(/&amp;/g, '&'));
@@ -93,6 +93,20 @@ function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHea
       out.push(`<hr style="border:none;border-top:1px solid ${palette.hrColor};margin:20px 0">`);
       i++;
       continue;
+    }
+
+    const standaloneImg = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (standaloneImg) {
+      const href = safeHttpUrl(standaloneImg[2]!);
+      if (href) {
+        const alt = escapeHtml(standaloneImg[1] ?? '');
+        const caption = alt && !/^插图\s*\d*$|^配图\s*\d*$|^image$/i.test(alt)
+          ? `<span style="display:block;font-size:12px;color:#7a8680;margin-top:6px">${alt}</span>`
+          : '';
+        out.push(`<p style="text-align:center;margin:16px 0"><img src="${escapeHtml(href)}" alt="${alt}" style="max-width:100%;height:auto;border-radius:8px;display:block;margin:0 auto">${caption}</p>`);
+        i++;
+        continue;
+      }
     }
 
     const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
@@ -146,7 +160,7 @@ function renderMarkdownBlocks(markdown: string, palette: ThemePalette, styledHea
     while (
       i < lines.length &&
       (lines[i] ?? '').trim() &&
-      !/^(?:```|#{1,4}\s+|>\s?|[-*+]\s+|\d+\.\s+|-{3,}$|\*{3,}$|_{3,}$)/.test((lines[i] ?? '').trim())
+      !/^(?:```|#{1,4}\s+|>\s?|[-*+]\s+|\d+\.\s+|-{3,}$|\*{3,}$|_{3,}$|!\[[^\]]*\]\([^)\s]+\)$)/.test((lines[i] ?? '').trim())
     ) {
       paraLines.push(lines[i] ?? '');
       i++;

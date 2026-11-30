@@ -11,7 +11,10 @@
 - **修复公众号编辑页误填草稿箱搜索框严重 Bug**：修正 `apps/extension/lib/wechat-publish.ts` 的页面与输入框识别逻辑——严格拦截草稿箱列表页（`action=list_card` / `appmsgpublish` / 首页）并排除含「搜索」占位符或位于 `.weui-desktop-search` 内的输入框；强制要求定位到真实正文富文本编辑器或明确的编辑页 URL，增强新版/旧版公众号编辑器定位与跨窗口 Tab 检测，并补充回归单测。
 - **插件内弹框与顶部浮窗通知**：新增 `apps/extension/lib/notice.ts` 与 `apps/extension/components/NoticePopup.tsx`，所有操作结果与告警不再仅显示在侧边栏底部——错误和兜底提醒（如未检测到公众号编辑页已自动复制富文本）以居中醒目弹框呈现并需点击「知道了」关闭，成功与处理中状态以顶部浮窗即时提示（6 秒自动收起或手动关闭）。
 - **修复打开公众号编辑页仍提示「未能连接到公众号编辑页」的跨 Tab 误命中 Bug**：定位根因为 `readWechatEditorContext` 未校验 `https://mp.weixin.qq.com` 域名，导致排在前面的 X / 小红书 / GitHub 等带 `contenteditable` 输入框的标签页被误判为公众号编辑页，随后 `content.ts` 因域名拦截未响应而触发断连提示；现已在探测与填充双端严格限定 `mp.weixin.qq.com` 域名、优先命中当前激活标签页、排除作者/标题元数据框、修正单行正文粘贴校验片段，并在 `content.ts` 始终返回结构化响应，同时增加 `browser.scripting.executeScript` 直注兜底与 `execCommand('insertHTML')` 富文本插入及真实错误诊断回显。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、67 项 Vitest 单测（9 文件）与 `pnpm zip` 均通过；真实公众号图文编辑页端到端实测待用户更新包后确认。
+- **修复正文误填进标题框并升级「标题 + 作者 + 排版 + 插图 + 官方草稿箱 API」双路线懒人发布**：
+  - 网页版编辑器直填（免开发者配置）：在 `apps/extension/lib/wechat-publish.ts` 改为遍历全部候选编辑区并结合占位锚点（`请在这里输入标题`、`请输入作者`、`从这里开始写正文`）与垂直位置几何评分严格分离标题、作者、摘要与正文，杜绝新版双 ProseMirror 编辑器下把全文灌入标题框；新增原帖/生成配图自动分布插图、自动剔除文末「封面文案 / 配图建议」内部备注，以及居中独立图片块排版（`apps/extension/lib/export.ts`）。
+  - 微信公众号官方开发者接口（可选）：新增 `apps/extension/lib/wechat-api.ts`，在「AI 设置」提供 AppID、AppSecret、默认作者名、默认封面 `media_id` 与可选自有反代地址配置及只读 `draft/count` 连通性测试（`40164` 自动提取出口 IP 提示加入白名单）；一键推送草稿箱自动完成 `stable_token` 缓存、`media/uploadimg` 外链插图转存微信图床、`material/add_material` 封面上传（支持本地封面 / AI 封面 / 正文首图 / 默认素材 / 900×383 自动生成标题封面卡）与 `draft/add` 写入草稿箱（绝不调用自动发布或群发接口）。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、72 项 Vitest 单测（10 文件）与 `pnpm zip` 均通过；真实公众号网页编辑页与真实开发者账号草稿箱推送待用户更新包后实测确认。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 
