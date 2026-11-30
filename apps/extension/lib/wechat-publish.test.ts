@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { query, sendMessage, updateTab, writeText } = vi.hoisted(() => ({
+const { query, sendMessage, updateTab, executeScript, writeText } = vi.hoisted(() => ({
   query: vi.fn(),
   sendMessage: vi.fn(),
   updateTab: vi.fn(),
+  executeScript: vi.fn(),
   writeText: vi.fn(),
 }));
 
@@ -14,6 +15,9 @@ vi.mock('wxt/browser', () => ({
       query,
       sendMessage,
       update: updateTab,
+    },
+    scripting: {
+      executeScript,
     },
   },
 }));
@@ -59,11 +63,26 @@ describe('微信公众号编辑页识别与草稿拆分', () => {
 
     // Even if URL query params change on a list page, search inputs must never be filled.
     const payload = parseWechatDraft('# Google AI Pro 指南\n\n正文内容');
-    const result = fillWechatEditorInDocument(document, payload);
+    const result = fillWechatEditorInDocument(document, payload, draftsUrl);
     expect(result.ok).toBe(false);
     expect(result.filledTitle).toBe(false);
     expect(result.filledBody).toBe(false);
     expect((document.querySelector('input') as HTMLInputElement).value).toBe('');
+  });
+
+  it('X / 小红书 / GitHub 等非公众号标签页即使包含 contenteditable 也不会被误判为公众号编辑页', () => {
+    document.title = 'X 帖子';
+    document.body.innerHTML = `
+      <div role="textbox" contenteditable="true" data-testid="tweetTextarea_0">回复内容</div>
+    `;
+    expect(readWechatEditorContext(document, 'https://x.com/user/status/123').isWechatEditor).toBe(false);
+    expect(readWechatEditorContext(document, 'https://www.xiaohongshu.com/explore/abc').isWechatEditor).toBe(false);
+    expect(readWechatEditorContext(document, 'https://github.com/homxuwang/ViralLens').isWechatEditor).toBe(false);
+
+    const payload = parseWechatDraft('# 测试\n\n正文');
+    const fillOnX = fillWechatEditorInDocument(document, payload, 'https://x.com/user/status/123');
+    expect(fillOnX.ok).toBe(false);
+    expect(document.querySelector('[data-testid="tweetTextarea_0"]')?.textContent).toBe('回复内容');
   });
 
   it('拆分标题、摘要与正文，并生成带内联样式的安全公众号富文本', () => {
@@ -98,22 +117,24 @@ describe('微信公众号编辑页识别与草稿拆分', () => {
 });
 
 describe('微信公众号编辑器填充与安全边界', () => {
-  it('自动填充标题、摘要与富文本正文，不触发发布按钮', () => {
+  it('自动填充标题、摘要与富文本正文，不误填作者框且不触发发布按钮', () => {
     const publishClicked = vi.fn();
     document.title = '公众号编辑页';
     document.body.innerHTML = `
-      <input id="title" />
+      <input id="title" placeholder="请在这里输入标题" />
+      <div contenteditable="true" data-placeholder="请输入作者"></div>
       <textarea id="js_description"></textarea>
-      <div class="ProseMirror" contenteditable="true"><p>旧内容</p></div>
+      <div class="ProseMirror" contenteditable="true" data-placeholder="从这里开始写正文"><p>旧内容</p></div>
       <button id="js_send">群发</button>
     `;
     document.querySelector('#js_send')?.addEventListener('click', publishClicked);
 
-    const ctx = readWechatEditorContext(document, 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2');
+    const editorUrl = 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2';
+    const ctx = readWechatEditorContext(document, editorUrl);
     expect(ctx.isWechatEditor).toBe(true);
 
     const payload = parseWechatDraft('# 新标题\n\n摘要：简短摘要\n\n## 小节\n\n第一段正文。');
-    const result = fillWechatEditorInDocument(document, payload);
+    const result = fillWechatEditorInDocument(document, payload, editorUrl);
 
     expect(result.ok).toBe(true);
     expect(result.filledTitle).toBe(true);
@@ -121,49 +142,87 @@ describe('微信公众号编辑器填充与安全边界', () => {
     expect(result.filledBody).toBe(true);
     expect((document.querySelector('#title') as HTMLInputElement).value).toBe('新标题');
     expect((document.querySelector('#js_description') as HTMLTextAreaElement).value).toBe('简短摘要');
+    expect(document.querySelector('[data-placeholder="请输入作者"]')?.textContent).toBe('');
     expect(document.querySelector('.ProseMirror')?.innerHTML).toContain('第一段正文。');
     expect(publishClicked).not.toHaveBeenCalled();
   });
 
-  it('跨 Tab 发现已打开的公众号编辑页并激活填充，失败时自动复制剪贴板兜底', async () => {
-    query.mockResolvedValue([{ id: 1 }, { id: 2 }]);
+  it('跨 Tab 优先命中当前激活的公众号编辑页，并忽略非公众号域名响应', async () => {
+    query.mockResolvedValue([
+      { id: 1, active: false },
+      { id: 2, active: false },
+      { id: 3, active: true },
+    ]);
+    // Ordered by active first: tab 3, tab 1, tab 2
     sendMessage
-      .mockResolvedValueOnce({ isWechatEditor: false })
+      .mockResolvedValueOnce({
+        isWechatEditor: true,
+        url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit',
+        pageTitle: '图文编辑（当前）',
+        currentDraftTitle: '',
+      })
+      .mockResolvedValueOnce({
+        // Even if an outdated content script on x.com erroneously reports isWechatEditor: true, side panel rejects it.
+        isWechatEditor: true,
+        url: 'https://x.com/user/status/123',
+        pageTitle: 'X',
+        currentDraftTitle: '',
+      })
       .mockResolvedValueOnce({
         isWechatEditor: true,
         url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2',
-        pageTitle: '图文编辑',
+        pageTitle: '图文编辑（旧）',
         currentDraftTitle: '草稿 A',
       });
 
     const found = await findWechatEditorTabs();
-    expect(found).toEqual([
+    expect(found.map(t => t.tabId)).toEqual([3, 2]);
+  });
+
+  it('当 content script 未连接时通过 scripting.executeScript 兜底探测和填充；彻底失败时保留原因并复制剪贴板', async () => {
+    query.mockResolvedValue([{ id: 9, active: true }]);
+    sendMessage.mockRejectedValueOnce(new Error('Could not establish connection. Receiving end does not exist.'));
+    executeScript.mockResolvedValueOnce([
       {
-        tabId: 2,
-        url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2',
-        pageTitle: '图文编辑',
-        currentDraftTitle: '草稿 A',
+        result: {
+          isWechatEditor: true,
+          url: 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit',
+          pageTitle: '公众号编辑页',
+          currentDraftTitle: '',
+        },
       },
     ]);
 
-    sendMessage.mockResolvedValueOnce({
-      ok: true,
-      filledTitle: true,
-      filledDigest: false,
-      filledBody: true,
-      method: 'dom',
-      warnings: [],
-    });
+    const found = await findWechatEditorTabs();
+    expect(found).toHaveLength(1);
+    expect(found[0]?.tabId).toBe(9);
+
+    sendMessage.mockRejectedValueOnce(new Error('Could not establish connection.'));
+    executeScript.mockResolvedValueOnce([
+      {
+        result: {
+          ok: true,
+          filledTitle: true,
+          filledDigest: false,
+          filledBody: true,
+          method: 'paste',
+          warnings: [],
+        },
+      },
+    ]);
     updateTab.mockResolvedValue({});
 
-    const filled = await fillWechatEditorTab(2, '# 测试\n\n正文内容');
-    expect(filled.ok).toBe(true);
-    expect(updateTab).toHaveBeenCalledWith(2, { active: true });
+    const injectedFill = await fillWechatEditorTab(9, '# 测试标题\n\n正文内容');
+    expect(injectedFill.ok).toBe(true);
+    expect(injectedFill.filledBody).toBe(true);
+    expect(updateTab).toHaveBeenCalledWith(9, { active: true });
 
     sendMessage.mockRejectedValueOnce(new Error('disconnected'));
-    const fallback = await fillWechatEditorTab(2, '# 测试\n\n正文内容');
+    executeScript.mockRejectedValueOnce(new Error('Cannot access contents of url'));
+    const fallback = await fillWechatEditorTab(9, '# 测试\n\n正文内容');
     expect(fallback.ok).toBe(false);
     expect(fallback.copiedFallback).toBe(true);
+    expect(fallback.warnings.join(' ')).toContain('disconnected');
     expect(writeText).toHaveBeenCalledOnce();
   });
 });

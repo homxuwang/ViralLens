@@ -17,8 +17,19 @@ export default defineContentScript({
       if (message?.type === 'WECHAT_EDITOR_CONTEXT') {
         respond(readWechatEditorContext(document, location.href));
       }
-      if (message?.type === 'FILL_WECHAT_EDITOR' && location.origin === 'https://mp.weixin.qq.com' && message.payload) {
-        try { respond(fillWechatEditorInDocument(document, message.payload as WechatPublishPayload)); }
+      if (message?.type === 'FILL_WECHAT_EDITOR') {
+        if (location.origin !== 'https://mp.weixin.qq.com' || !message.payload) {
+          respond({
+            ok: false,
+            filledTitle: false,
+            filledDigest: false,
+            filledBody: false,
+            method: 'none',
+            warnings: [`当前标签页（${location.origin}）不是微信公众号编辑页，已跳过填充。`],
+          });
+          return;
+        }
+        try { respond(fillWechatEditorInDocument(document, message.payload as WechatPublishPayload, location.href)); }
         catch (e) { respond({ ok: false, filledTitle: false, filledDigest: false, filledBody: false, method: 'none', warnings: [e instanceof Error ? e.message : '填充失败'] }); }
       }
     });
