@@ -131,7 +131,7 @@ export function Workspace({
   const action = (label: string, fn: () => Promise<void>) => <button disabled={busy} onClick={() => void run(fn)}>{label}</button>;
   const field = (label: string, key: keyof Settings, secret = false) => <label>{label}<input type={secret ? 'password' : 'text'} value={String(settings[key])} onChange={e => setSettings({ ...settings, [key]: e.target.value })} /></label>;
   return <div>
-    {section === 5 ? <><article>
+    {section === 5 ? <><article data-tour="ai-config">
       <h2>模型配置</h2><p className="muted">密钥仅存浏览器本地，不会写入 D1。BYOK 请求直接发往配置地址；自有代理也由你自行配置。</p>
       <label>模式<select value={settings.mode} onChange={e => setSettings({ ...settings, mode: e.target.value as Settings['mode'] })}><option value="byok">BYOK 真实模式</option><option value="saas">SaaS 真实模式</option></select></label>
       <label>提供商<select value={settings.provider} onChange={e => { const p = e.target.value as Settings['provider']; const endpoints = { openai: 'https://api.openai.com/v1', claude: 'https://api.anthropic.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', deepseek: 'https://api.deepseek.com', custom: '' }; setSettings({ ...settings, provider: p, endpoint: endpoints[p], model: '' }); }}><option>openai</option><option>claude</option><option>gemini</option><option>deepseek</option><option>custom</option></select></label>
@@ -155,7 +155,7 @@ export function Workspace({
         <a href={NOTICE_URL} target="_blank" rel="noreferrer">NOTICE 署名声明</a>
       </p>
       {onRevokeConsent && action('撤回隐私授权', async () => { await onRevokeConsent(); setStatus('已撤回隐私授权'); })}
-    </article></> : section === 4 ? <article><h2>本地内容</h2><input placeholder="搜索标题、正文或类型" value={query} onChange={e => setQuery(e.target.value)} />
+    </article></> : section === 4 ? <article data-tour="local-library"><h2>本地内容</h2><input placeholder="搜索标题、正文或类型" value={query} onChange={e => setQuery(e.target.value)} />
       {action('加载 / 刷新内容库', async () => { setRecords(await library.records.orderBy('createdAt').reverse().toArray()); setStatus('本地记录已加载'); })}
       {action('导出全部记录', async () => { download(JSON.stringify(await library.records.toArray(), null, 2), 'virallens-backup.json', 'application/json'); setStatus('备份已导出，不包含密钥'); })}
       {records.filter(r => `${r.title} ${r.body} ${r.kind} ${formatQuickRecordLabel(r.meta)}`.toLowerCase().includes(query.toLowerCase())).map(r => <article key={r.id}><h3>{r.title}</h3><small>{r.kind === 'quick-rewrite' ? formatQuickRecordLabel(r.meta) : r.kind} · {r.createdAt}</small><button onClick={() => { setOpenedRecord(r); setOutput(r.body); setOutputSource(r.sourceUrl); setStatus('已打开记录，可编辑或导出'); }}>打开</button>{action('删除', async () => { await library.records.delete(r.id); setRecords(items => items.filter(x => x.id !== r.id)); if (openedRecord?.id === r.id) { setOpenedRecord(undefined); setOutput(''); setOutputSource(''); } setStatus('记录已删除'); })}</article>)}

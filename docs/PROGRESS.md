@@ -5,7 +5,8 @@
 - **开源协议与署名要求**：新增根目录 `LICENSE`（Apache License 2.0）与 `NOTICE`，明确规定任何二次开发或再分发必须保留原作者 `homxuwang` 署名及许可声明；在根目录、扩展与 Worker 的 `package.json` 及 `apps/extension/wxt.config.ts`（`homepage_url`）补齐 GitHub 开源地址与作者元数据。
 - **隐私政策与扩展内用户授权**：新增 `PRIVACY.md`（适用于用户查阅与 Chrome Web Store 隐私政策链接）与 `apps/extension/lib/privacy.ts`；在扩展侧栏加入首次使用隐私授权拦截页（勾选同意后才启用页面读取与模型调用）、页脚开源/隐私/署名链接，以及「AI 设置」内的授权状态展示与一键撤回授权能力。
 - **微信公众号跨 Tab 一键复刻并填充**：新增 `apps/extension/lib/wechat-publish.ts` 与 `apps/extension/lib/export.ts` 的 `toWechatHtml`（支持「深绿质感」「极简黑白」两套公众号内联样式）；在「当前页面」自动检测同窗口已打开的公众号图文编辑页，支持一键复刻后自动切到编辑页填充标题、摘要与富文本排版正文（兼容 ProseMirror 与 UEditor，绝不自动点击发布）；在「我的内容」审核编辑页支持二次重填与「复制公众号富文本」；若未打开编辑页或页面改版导致无法直填，自动复制富文本到剪贴板提示 `Ctrl+V` 兜底。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、50 项 Vitest 单测（7 文件）与 `pnpm zip` 均通过；真实微信公众号后台编辑器 DOM 填充效果仍待真实登录态实测。
+- **安装后新手分步高亮引导向导**：新增 `apps/extension/lib/onboarding.ts` 与 `apps/extension/components/OnboardingTour.tsx`，首次同意隐私授权后自动弹出 6 步聚光灯高亮向导（自动切换标签页并高亮每个功能框：AI 模型配置 → 页面识别 → 改写/总结与去 AI 味深度 → 公众号跨 Tab 填充 → 本地内容审核导出 → 顶部导航更多模块），支持「上一步 / 下一步 / 跳过 / 键盘左右键与 Esc」，并在顶部栏提供「新手引导」按钮随时重看。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、52 项 Vitest 单测（8 文件）与 `pnpm zip` 均通过；真实站点、真实模型与真实公众号后台编辑器 DOM 填充效果仍待真实登录态实测。
 
 ## 2026-11-28 统一一键总结 / 改写（去 AI 味）
 

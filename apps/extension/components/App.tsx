@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { classifyPage, isKnownPlatformHost, isReadableWebUrl } from '../lib/page-context';
 import { Workspace } from './Workspace';
+import { OnboardingTour } from './OnboardingTour';
 import {
   ACTION_LABELS,
   canQuickTransformUrl,
@@ -25,6 +26,7 @@ import {
   revokePrivacyConsent,
   type PrivacyConsent,
 } from '../lib/privacy';
+import { completeOnboarding, loadOnboarding, shouldShowOnboarding } from '../lib/onboarding';
 import { library } from '../lib/storage';
 import type { WechatTheme } from '../lib/export';
 import {
@@ -59,6 +61,8 @@ export function App() {
   const [extraNote, setExtraNote] = useState('');
   const [consent, setConsent] = useState<PrivacyConsent | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
 
   const consentGranted = consent ? isConsentCurrent(consent) : false;
 
@@ -106,10 +110,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (consentGranted) {
-      void refresh();
-      void scanWechatTabs();
-    }
+    if (!consentGranted) return;
+    void refresh();
+    void scanWechatTabs();
+    void loadOnboarding()
+      .then(state => {
+        if (shouldShowOnboarding(state)) {
+          setTourStep(0);
+          setTourActive(true);
+        }
+      })
+      .catch(() => undefined);
   }, [consentGranted]);
 
   async function handleAcceptConsent() {
@@ -121,9 +132,30 @@ export function App() {
   async function handleRevokeConsent() {
     const next = await revokePrivacyConsent();
     setConsent(next);
+    setTourActive(false);
     setPage(undefined);
     setWechatTabs([]);
     setSection(0);
+  }
+
+  const handleTourNavigate = useCallback((nextSection: number) => {
+    setSection(nextSection);
+  }, []);
+
+  const handleEnsureWechatTarget = useCallback(() => {
+    setTargetPlatform('wechat');
+  }, []);
+
+  const handleFinishTour = useCallback(() => {
+    setTourActive(false);
+    void completeOnboarding().catch(() => undefined);
+  }, []);
+
+  function startTour() {
+    setOpenedDraftId(undefined);
+    setOpenedNotice(undefined);
+    setTourStep(0);
+    setTourActive(true);
   }
 
   const rawUrl = page?.url ?? '';
@@ -173,7 +205,14 @@ export function App() {
   }
 
   return <main>
-    <header><span className="logo">V</span><div><strong>ViralLens</strong><small>研究 · 理解 · 原创</small></div><span className="badge">开源版 0.1</span></header>
+    <header>
+      <span className="logo">V</span>
+      <div><strong>ViralLens</strong><small>研究 · 理解 · 原创</small></div>
+      <div className="header-right">
+        {consentGranted && <button type="button" className="tour-trigger" disabled={rewriting} onClick={startTour}>新手引导</button>}
+        <span className="badge">开源版 0.1</span>
+      </div>
+    </header>
     {consent === null ? <article><p className="muted">正在读取本地隐私授权状态…</p></article> : !consentGranted ? (
       <section><p className="eyebrow">隐私与开源声明</p><h1>用户隐私授权</h1>
         <article>
@@ -197,27 +236,29 @@ export function App() {
         </article>
       </section>
     ) : <>
-      <nav aria-label="主要功能">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setOpenedNotice(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
+      <nav aria-label="主要功能" data-tour="main-nav">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setOpenedNotice(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
       <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
         {section === 0 ? <>
-          <article><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); void scanWechatTabs(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
+          <article data-tour="page-card"><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(); void scanWechatTabs(); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
           {error && <p role="alert" className="error">{error}</p>}
           {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
           {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
           </article>
           <article><h2>一键复刻 / 总结（去 AI 味）</h2>
           <p className="muted">不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章或普通网页，按目标平台风格和改写深度一键生成并保存到本地。</p>
-          <div className="control-group"><span className="control-label">处理方式</span>
-            <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
+          <div data-tour="transform-controls">
+            <div className="control-group"><span className="control-label">处理方式</span>
+              <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
+            </div>
+            <div className="control-group"><span className="control-label">目标平台形式</span>
+              <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => { setTargetPlatform(item); if (item === 'wechat') void scanWechatTabs(); }}>{TARGET_LABELS[item]}</button>)}</div>
+            </div>
+            <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
+              <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
+              <p className="muted">{levelMeta.hint}</p>
+            </div>
           </div>
-          <div className="control-group"><span className="control-label">目标平台形式</span>
-            <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => { setTargetPlatform(item); if (item === 'wechat') void scanWechatTabs(); }}>{TARGET_LABELS[item]}</button>)}</div>
-          </div>
-          <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
-            <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
-            <p className="muted">{levelMeta.hint}</p>
-          </div>
-          {targetPlatform === 'wechat' && <div className="publish-box">
+          {targetPlatform === 'wechat' && <div className="publish-box" data-tour="wechat-publish">
             <div className="row">
               <span className="control-label">公众号发布页联动（仅填草稿，不自动发布）</span>
               <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs()}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
@@ -255,6 +296,14 @@ export function App() {
           {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
         </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} />}
       </section>
+      <OnboardingTour
+        active={tourActive}
+        stepIndex={tourStep}
+        onStepChange={setTourStep}
+        onNavigate={handleTourNavigate}
+        onEnsureWechatTarget={handleEnsureWechatTarget}
+        onFinish={handleFinishTour}
+      />
     </>}
     <footer>
       <div>Local-first · 仅在主动操作时向配置服务发送素材</div>
