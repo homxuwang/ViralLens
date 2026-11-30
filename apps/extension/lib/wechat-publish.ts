@@ -36,9 +36,27 @@ export function isWechatEditorUrl(raw: string): boolean {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || url.hostname !== 'mp.weixin.qq.com') return false;
     if (!url.pathname.startsWith('/cgi-bin/appmsg')) return false;
+    if (url.pathname.startsWith('/cgi-bin/appmsgpublish')) return false;
     const t = url.searchParams.get('t') ?? '';
     const action = url.searchParams.get('action') ?? '';
+    if (/list/i.test(action) || /list/i.test(t)) return false;
     return /appmsg_edit/i.test(t) || action === 'edit' || action === 'create';
+  } catch {
+    return false;
+  }
+}
+
+function isWechatNonEditorUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.hostname !== 'mp.weixin.qq.com') return false;
+    const t = url.searchParams.get('t') ?? '';
+    const action = url.searchParams.get('action') ?? '';
+    if (url.pathname.startsWith('/s')) return true;
+    if (url.pathname.startsWith('/cgi-bin/home')) return true;
+    if (url.pathname.startsWith('/cgi-bin/appmsgpublish')) return true;
+    if (/list/i.test(action) || /list/i.test(t)) return true;
+    return false;
   } catch {
     return false;
   }
@@ -129,32 +147,87 @@ function setFieldValue(el: HTMLInputElement | HTMLTextAreaElement, value: string
   return el.value === value;
 }
 
-function findWechatBodyEditor(doc: Document): HTMLElement | null {
-  const direct = doc.querySelector<HTMLElement>(
-    '.ProseMirror[contenteditable="true"], #edui1_contentplaceholder [contenteditable="true"], .edui-editor-iframeholder [contenteditable="true"], [data-testid="editor"] [contenteditable="true"]',
-  );
-  if (direct) return direct;
+function isSearchInput(el: Element): boolean {
+  if (el.getAttribute('type') === 'search' || el.getAttribute('role') === 'searchbox') return true;
+  const placeholder = el.getAttribute('placeholder') ?? '';
+  if (/搜索|search|查找|关键词/i.test(placeholder)) return true;
+  return Boolean(el.closest('.weui-desktop-search, [class*="search" i], [role="search"]'));
+}
 
-  const iframes = Array.from(doc.querySelectorAll<HTMLIFrameElement>('iframe#ueditor_0, iframe[id^="ueditor_"], .edui-editor-iframeholder iframe'));
+function findWechatTitleInput(doc: Document): HTMLInputElement | HTMLTextAreaElement | null {
+  const candidates = Array.from(doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#title, textarea#title, input#title, textarea[placeholder="请在这里输入标题"], input[placeholder="请在这里输入标题"], textarea[placeholder*="输入标题"], input[placeholder*="输入标题"], .title_input textarea, .title_input input',
+  ));
+  return candidates.find(el => !isSearchInput(el)) ?? null;
+}
+
+function findWechatDigestInput(doc: Document): HTMLInputElement | HTMLTextAreaElement | null {
+  const candidates = Array.from(doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+    '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="选填，摘要"], textarea[placeholder*="请输入摘要"]',
+  ));
+  return candidates.find(el => !isSearchInput(el)) ?? null;
+}
+
+function isEditableElement(el: HTMLElement): boolean {
+  return el.isContentEditable || el.getAttribute('contenteditable') === 'true';
+}
+
+function findWechatBodyEditor(doc: Document): HTMLElement | null {
+  const prioritySelectors = [
+    '.ProseMirror[contenteditable="true"]',
+    '.edui-body-container[contenteditable="true"]',
+    '#edui1_contentplaceholder [contenteditable="true"]',
+    '.edui-editor-iframeholder [contenteditable="true"]',
+    '#js_pm_editor_area [contenteditable="true"]',
+    '[data-testid="editor"] [contenteditable="true"]',
+  ];
+  for (const selector of prioritySelectors) {
+    const el = doc.querySelector<HTMLElement>(selector);
+    if (el && isEditableElement(el)) return el;
+  }
+
+  // Classic UEditor or iframe-hosted WeChat editor.
+  const iframes = Array.from(doc.querySelectorAll<HTMLIFrameElement>(
+    'iframe#ueditor_0, iframe[id^="ueditor_"], .edui-editor-iframeholder iframe, #edui1_iframeholder iframe, iframe',
+  ));
   for (const frame of iframes) {
     try {
-      const body = frame.contentDocument?.body;
-      if (body && (body.isContentEditable || body.getAttribute('contenteditable') === 'true')) {
-        return body;
-      }
+      const frameDoc = frame.contentDocument;
+      if (!frameDoc) continue;
+      const body = frameDoc.body;
+      if (body && isEditableElement(body)) return body;
+      const nested = frameDoc.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"], [contenteditable="true"]');
+      if (nested && isEditableElement(nested)) return nested;
     } catch {
       // Ignore cross-origin iframes.
     }
   }
-  return null;
+
+  // Fallback for newer WeChat MP editors whose class names may be hashed.
+  const editables = Array.from(doc.querySelectorAll<HTMLElement>('[contenteditable="true"]'))
+    .filter(el => !isSearchInput(el) && el.id !== 'title' && el.id !== 'author');
+  const bodyByHint = editables.find(el => {
+    const hint = `${el.getAttribute('data-placeholder') ?? ''} ${el.getAttribute('placeholder') ?? ''} ${el.getAttribute('aria-placeholder') ?? ''} ${el.className}`;
+    return /正文|ProseMirror|edui|editor|content/i.test(hint);
+  });
+  if (bodyByHint) return bodyByHint;
+  return editables[0] ?? null;
 }
 
 export function readWechatEditorContext(doc: Document, url: string) {
-  const titleEl = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    '#title, textarea#title, input#title, textarea[placeholder*="标题"], input[placeholder*="标题"]',
-  );
-  const hasEditor = Boolean(titleEl || findWechatBodyEditor(doc));
-  const isEditor = isWechatEditorUrl(url) || (url.startsWith('https://mp.weixin.qq.com/') && hasEditor);
+  if (isWechatNonEditorUrl(url)) {
+    return {
+      isWechatEditor: false,
+      url,
+      pageTitle: doc.title || '',
+      currentDraftTitle: '',
+    };
+  }
+  const titleEl = findWechatTitleInput(doc);
+  const bodyEl = findWechatBodyEditor(doc);
+  const urlMatches = isWechatEditorUrl(url);
+  // Require either an explicit WeChat editor URL with an editor field, OR a real rich-text body editor.
+  const isEditor = Boolean(bodyEl) || (urlMatches && Boolean(titleEl));
   return {
     isWechatEditor: isEditor,
     url,
@@ -167,10 +240,32 @@ export function fillWechatEditorInDocument(doc: Document, payload: WechatPublish
   const warnings: string[] = [];
   if (payload.titleTruncated) warnings.push('标题超过公众号 64 字上限，已自动截取前 64 字。');
 
+  const url = doc.defaultView?.location?.href ?? '';
+  if (url && isWechatNonEditorUrl(url)) {
+    return {
+      ok: false,
+      filledTitle: false,
+      filledDigest: false,
+      filledBody: false,
+      method: 'none',
+      warnings: ['当前标签页不是公众号图文编辑页（可能是草稿箱列表页），请切换到「写新图文」编辑页后重试。'],
+    };
+  }
+
+  const editor = findWechatBodyEditor(doc);
+  const titleEl = findWechatTitleInput(doc);
+  if (!editor && !titleEl) {
+    return {
+      ok: false,
+      filledTitle: false,
+      filledDigest: false,
+      filledBody: false,
+      method: 'none',
+      warnings: ['未定位到公众号图文编辑器的标题框或正文区，请确认该标签页已进入「写新图文」编辑页并刷新。'],
+    };
+  }
+
   let filledTitle = false;
-  const titleEl = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    '#title, textarea#title, input#title, textarea[placeholder*="标题"], input[placeholder*="标题"], .title_input textarea, .title_input input',
-  );
   if (titleEl && payload.title) {
     filledTitle = setFieldValue(titleEl, payload.title);
   } else if (payload.title) {
@@ -179,15 +274,12 @@ export function fillWechatEditorInDocument(doc: Document, payload: WechatPublish
 
   let filledDigest = false;
   if (payload.digest) {
-    const digestEl = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-      '#js_description, textarea#js_description, textarea[name="digest"], textarea[placeholder*="摘要"]',
-    );
+    const digestEl = findWechatDigestInput(doc);
     if (digestEl) filledDigest = setFieldValue(digestEl, payload.digest);
   }
 
   let filledBody = false;
   let method: WechatFillResult['method'] = 'none';
-  const editor = findWechatBodyEditor(doc);
   if (editor) {
     const targetDoc = editor.ownerDocument;
     const targetWin = targetDoc.defaultView;
@@ -230,8 +322,12 @@ export function fillWechatEditorInDocument(doc: Document, payload: WechatPublish
       const Parser = targetWin?.DOMParser ?? DOMParser;
       const parsed = new Parser().parseFromString(payload.bodyHtml, 'text/html');
       editor.replaceChildren(...Array.from(parsed.body.childNodes).map(node => targetDoc.importNode(node, true)));
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
+      const inputEvt = targetWin && typeof targetWin.InputEvent === 'function'
+        ? new targetWin.InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' })
+        : new Event('input', { bubbles: true });
+      editor.dispatchEvent(inputEvt);
       editor.dispatchEvent(new Event('change', { bubbles: true }));
+      editor.dispatchEvent(new Event('keyup', { bubbles: true }));
       filledBody = Boolean((editor.textContent ?? '').trim());
       if (filledBody) method = 'dom';
     }
@@ -267,8 +363,7 @@ export async function copyWechatRichText(markdown: string, theme: WechatTheme = 
   await navigator.clipboard.writeText(`${payload.title}\n\n${payload.bodyText}`);
 }
 
-export async function findWechatEditorTabs(): Promise<WechatEditorTab[]> {
-  const tabs = await browser.tabs.query({ currentWindow: true });
+async function probeWechatTabs(tabs: { id?: number; windowId?: number }[]): Promise<WechatEditorTab[]> {
   const results = await Promise.all(
     tabs.map(async tab => {
       if (tab.id === undefined) return null;
@@ -301,6 +396,17 @@ export async function findWechatEditorTabs(): Promise<WechatEditorTab[]> {
     }),
   );
   return results.filter((item): item is WechatEditorTab => item !== null);
+}
+
+export async function findWechatEditorTabs(): Promise<WechatEditorTab[]> {
+  const currentTabs = await browser.tabs.query({ currentWindow: true });
+  const foundInCurrent = await probeWechatTabs(currentTabs);
+  if (foundInCurrent.length) return foundInCurrent;
+
+  const allTabs = await browser.tabs.query({});
+  const seen = new Set(currentTabs.map(t => t.id));
+  const otherTabs = allTabs.filter(t => t.id !== undefined && !seen.has(t.id));
+  return otherTabs.length ? probeWechatTabs(otherTabs) : [];
 }
 
 export async function fillWechatEditorTab(

@@ -37,11 +37,33 @@ beforeEach(() => {
 });
 
 describe('微信公众号编辑页识别与草稿拆分', () => {
-  it('准确识别公众号图文编辑页 URL，拦截阅读页和伪造域名', () => {
+  it('准确识别公众号图文编辑页 URL，拦截草稿箱列表页、阅读页和伪造域名', () => {
     expect(isWechatEditorUrl('https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit_v2&action=edit')).toBe(true);
     expect(isWechatEditorUrl('https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&isMul=1')).toBe(true);
+    expect(isWechatEditorUrl('https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card')).toBe(false);
+    expect(isWechatEditorUrl('https://mp.weixin.qq.com/cgi-bin/appmsgpublish?sub=list')).toBe(false);
     expect(isWechatEditorUrl('https://mp.weixin.qq.com/s/example')).toBe(false);
     expect(isWechatEditorUrl('https://mp.weixin.qq.com.evil.test/cgi-bin/appmsg?t=media/appmsg_edit')).toBe(false);
+  });
+
+  it('草稿箱页面的搜索框不会被误判为公众号编辑页或被填充', () => {
+    document.title = '草稿箱';
+    document.body.innerHTML = `
+      <div class="weui-desktop-search">
+        <input placeholder="搜索标题/作者/摘要" value="" />
+      </div>
+      <button>新的创作</button>
+    `;
+    const draftsUrl = 'https://mp.weixin.qq.com/cgi-bin/appmsg?begin=0&count=10&type=77&action=list_card&token=123';
+    expect(readWechatEditorContext(document, draftsUrl).isWechatEditor).toBe(false);
+
+    // Even if URL query params change on a list page, search inputs must never be filled.
+    const payload = parseWechatDraft('# Google AI Pro 指南\n\n正文内容');
+    const result = fillWechatEditorInDocument(document, payload);
+    expect(result.ok).toBe(false);
+    expect(result.filledTitle).toBe(false);
+    expect(result.filledBody).toBe(false);
+    expect((document.querySelector('input') as HTMLInputElement).value).toBe('');
   });
 
   it('拆分标题、摘要与正文，并生成带内联样式的安全公众号富文本', () => {
