@@ -42,7 +42,6 @@ import {
 import { authorizeImageCdns, authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
 import { HUMANIZE_MODE_META, type HumanizeMode } from '../lib/humanizer';
 
-const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
 const actions: QuickAction[] = ['rewrite', 'summarize'];
 const targets: TargetPlatform[] = ['wechat', 'xiaohongshu', 'x'];
 const levels: RewriteLevel[] = ['light', 'medium', 'deep'];
@@ -319,17 +318,30 @@ export function App() {
     } finally { setRewriting(false); }
   }
 
+  const isDeepTools = section === 1 || section === 2 || section === 3;
+  const navigateTo = (next: number) => {
+    setOpenedDraftId(undefined);
+    setOpenedNotice(undefined);
+    setRewriteError('');
+    setSection(next);
+  };
+
   return <main>
-    <header>
+    <header className="app-header">
       <span className="logo">V</span>
-      <div><strong>ViralLens</strong><small>研究 · 理解 · 原创</small></div>
+      <div>
+        <span className="brand-title">ViralLens</span>
+        <span className="brand-sub">社媒研究 · 去 AI 味创作</span>
+      </div>
       <div className="header-right">
         {consentGranted && <button type="button" className="tour-trigger" disabled={rewriting} onClick={startTour}>新手引导</button>}
-        <span className="badge">开源版 0.1</span>
+        <span className="badge badge-neutral">开源版</span>
       </div>
     </header>
     {consent === null ? <article><p className="muted">正在读取本地隐私授权状态…</p></article> : !consentGranted ? (
-      <section><p className="eyebrow">隐私与开源声明</p><h1>用户隐私授权</h1>
+      <section>
+        <p className="eyebrow">隐私与开源声明</p>
+        <h1>用户隐私授权</h1>
         <article>
           <h2>使用前请确认数据与隐私说明</h2>
           <ul className="consent-list">
@@ -347,35 +359,86 @@ export function App() {
             <input type="checkbox" checked={consentChecked} onChange={e => setConsentChecked(e.target.checked)} />
             <span>我已阅读并同意《隐私政策与用户授权说明》，授权 ViralLens 在我主动操作时读取当前页可见内容、调用我配置的模型接口并辅助填充草稿。</span>
           </label>
-          <button type="button" className="primary-btn" disabled={!consentChecked} onClick={() => void handleAcceptConsent()}>同意并开始使用</button>
+          <button type="button" className="primary-btn" style={{ marginTop: 10 }} disabled={!consentChecked} onClick={() => void handleAcceptConsent()}>同意并开始使用</button>
         </article>
       </section>
     ) : <>
-      <nav aria-label="主要功能" data-tour="main-nav">{sections.map((label, i) => <button key={label} disabled={rewriting} aria-current={section === i ? 'page' : undefined} onClick={() => { setOpenedDraftId(undefined); setOpenedNotice(undefined); setRewriteError(''); setSection(i); }}>{label}</button>)}</nav>
-      <section><p className="eyebrow">创作者工作台</p><h1>{sections[section]}</h1>
+      <nav aria-label="主要功能" className="primary-nav" data-tour="main-nav">
+        <button type="button" disabled={rewriting} aria-current={section === 0 ? 'page' : undefined} onClick={() => navigateTo(0)}>一键创作</button>
+        <button type="button" disabled={rewriting} aria-current={isDeepTools ? 'page' : undefined} onClick={() => navigateTo(isDeepTools ? section : 1)}>深度工具</button>
+        <button type="button" disabled={rewriting} aria-current={section === 4 ? 'page' : undefined} onClick={() => navigateTo(4)}>我的稿件</button>
+        <button type="button" disabled={rewriting} aria-current={section === 5 ? 'page' : undefined} onClick={() => navigateTo(5)}>设置</button>
+      </nav>
+      {isDeepTools && (
+        <div className="sub-tabs" role="tablist" aria-label="深度工具切换">
+          <button type="button" disabled={rewriting} aria-current={section === 1 ? 'page' : undefined} onClick={() => navigateTo(1)}>博主研究</button>
+          <button type="button" disabled={rewriting} aria-current={section === 2 ? 'page' : undefined} onClick={() => navigateTo(2)}>单篇分析</button>
+          <button type="button" disabled={rewriting} aria-current={section === 3 ? 'page' : undefined} onClick={() => navigateTo(3)}>跨平台创作</button>
+        </div>
+      )}
+      <section>
         {section === 0 ? <>
-          <article data-tour="page-card"><div className="row"><h2>当前浏览器页面</h2><button onClick={() => { setRewriteError(''); void refresh(true); void scanWechatTabs(false); }} disabled={loading || rewriting}>{loading ? '读取中…' : '刷新识别'}</button></div>
-          {error && <p role="alert" className="error">{error}</p>}
-          {page && <><span className="badge">{pageBadge}</span><h3>{page.title || '无页面标题'}</h3><p className="url">{page.url}</p><p className="muted">{page.connected ? '专用解析器已连接（X / 小红书 / 公众号 / GitHub）' : isGenericWeb ? '通用网页模式（点击下方按钮按需读取正文）' : '尚未连接页面脚本'}</p></>}
-          {context.kind === 'creator' && <button type="button" onClick={() => setSection(1)}>进入「博主研究」批量采集</button>}
+          <article className="card-compact" data-tour="page-card">
+            <div className="row" style={{ marginBottom: 6 }}>
+              <span className="badge">{page ? pageBadge : '等待识别页面'}</span>
+              <button type="button" className="btn-sm" onClick={() => { setRewriteError(''); void refresh(true); void scanWechatTabs(false); }} disabled={loading || rewriting}>
+                {loading ? '读取中…' : '刷新识别'}
+              </button>
+            </div>
+            {error && <p role="alert" className="error">{error}</p>}
+            {page && <>
+              <h3 className="clamp-2">{page.title || '无页面标题'}</h3>
+              <p className="url" title={page.url}>{page.url}</p>
+            </>}
+            {context.kind === 'creator' && (
+              <button type="button" className="secondary-btn" style={{ marginTop: 8 }} onClick={() => navigateTo(1)}>
+                进入「博主研究」批量采集
+              </button>
+            )}
           </article>
-          <article><h2>{context.kind === 'repo' ? 'GitHub 开源项目一键推荐（去 AI 味）' : '一键复刻 / 总结（去 AI 味）'}</h2>
-          <p className="muted">{context.kind === 'repo'
-            ? '已识别 GitHub 开源项目：将自动提取项目简介、Stars、开源协议、README 与演示截图，按目标平台整理为真实的开源推荐文章。'
-            : '不区分来源平台，自动解析 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或普通网页，按目标平台风格和改写深度一键生成并保存到本地。'}</p>
-          <div data-tour="transform-controls">
-            <div className="control-group"><span className="control-label">处理方式</span>
-              <div className="segmented">{actions.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>{ACTION_LABELS[item]}</button>)}</div>
+
+          <article>
+            <div className="card-head">
+              <h2>{context.kind === 'repo' ? 'GitHub 开源项目一键推荐' : '一键复刻 / 总结'}</h2>
+              <span className="badge badge-neutral">{TARGET_LABELS[targetPlatform]}</span>
             </div>
-            <div className="control-group"><span className="control-label">目标平台形式</span>
-              <div className="segmented three">{targets.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => { setTargetPlatform(item); if (item === 'wechat') void scanWechatTabs(); }}>{TARGET_LABELS[item]}</button>)}</div>
-            </div>
-            <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
-              <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
-              <p className="muted">{levelMeta.hint}</p>
-            </div>
-            <div className="control-group">
-              <label style={{ margin: '6px 0 4px' }}>
+
+            <div data-tour="transform-controls">
+              <div className="control-group">
+                <span className="control-label">处理方式</span>
+                <div className="segmented">
+                  {actions.map(item => (
+                    <button key={item} type="button" disabled={rewriting} aria-pressed={quickAction === item} onClick={() => setQuickAction(item)}>
+                      {ACTION_LABELS[item]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="control-group">
+                <span className="control-label">目标平台</span>
+                <div className="segmented three">
+                  {targets.map(item => (
+                    <button key={item} type="button" disabled={rewriting} aria-pressed={targetPlatform === item} onClick={() => { setTargetPlatform(item); if (item === 'wechat') void scanWechatTabs(); }}>
+                      {TARGET_LABELS[item]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="control-group">
+                <span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
+                <div className="segmented three">
+                  {levels.map(item => (
+                    <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>
+                      {LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}
+                    </button>
+                  ))}
+                </div>
+                <p className="hint">{levelMeta.hint}</p>
+              </div>
+
+              <label className="toggle-row">
                 <input
                   type="checkbox"
                   disabled={rewriting}
@@ -386,77 +449,108 @@ export function App() {
                     void browser.storage.local.set({ useVisionLayout: next }).catch(() => undefined);
                   }}
                 />
-                开启识图智能配图（自动识图并把每张图放到最合适的文字位置）
-              </label>
-              <p className="muted" style={{ margin: '0 0 6px' }}>
-                提示：开启识图的话排版效果会更好，但是可能消耗更多额度。开启状态下会自动识图并识别每张原图内容，将其精准插到对应段落下方（如不支持看图会自动回退纯文字模式）。
-              </p>
-            </div>
-            <div className="control-group">
-              <label style={{ margin: '6px 0 4px' }}>
-                <input type="checkbox" disabled={rewriting} checked={autoHumanize} onChange={e => setAutoHumanize(e.target.checked)} />
-                自动跑一遍「说人话」去 AI 味精修（推荐 · 融合开源 shuorenhua / Humanizer-zh 规则）
-              </label>
-              {autoHumanize && (
-                <>
-                  <div className="segmented three">
-                    {humanizeModes.map(m => (
-                      <button key={m} type="button" disabled={rewriting} aria-pressed={humanizeMode === m} onClick={() => setHumanizeMode(m)}>
-                        {HUMANIZE_MODE_META[m].label.split('（')[0]}
-                      </button>
-                    ))}
+                <div className="toggle-body">
+                  <div className="toggle-title">
+                    <span>开启识图智能配图</span>
+                    <span className="badge badge-warn">排版更好 · 耗额稍高</span>
                   </div>
-                  <p className="muted">{HUMANIZE_MODE_META[humanizeMode].hint}</p>
-                </>
-              )}
-            </div>
-          </div>
-          {targetPlatform === 'wechat' && <div className="publish-box" data-tour="wechat-publish">
-            <div className="row">
-              <span className="control-label">公众号智能排版与联动（仅填草稿，不自动发布）</span>
-              <button type="button" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs(true)}>{scanningTabs ? '检测中…' : '检测编辑页'}</button>
-            </div>
-            <label style={{ margin: '6px 0' }}>公众号排版风格（已集成开源「文颜」引擎 · 自动支持表格/代码高亮/外链脚注）
-              <select disabled={rewriting} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
-                {WECHAT_THEME_CATALOG.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <p className="muted" style={{ margin: '2px 0 8px' }}>{WECHAT_THEME_MAP[wechatTheme].tagline}；推送草稿箱时优先拿原帖首图（如小红书首图）当封面并插在正文开头。</p>
-            {wechatTabs.length > 0 ? (
-              wechatTabs.length === 1 ? (
-                <p className="muted">已检测到公众号编辑页：{wechatTabs[0]!.currentDraftTitle || wechatTabs[0]!.pageTitle}</p>
-              ) : (
-                <label>选择要填充的公众号编辑页
-                  <select value={selectedWechatTabId ?? ''} onChange={e => setSelectedWechatTabId(Number(e.target.value))}>
-                    {wechatTabs.map(tab => <option key={tab.tabId} value={tab.tabId}>{tab.currentDraftTitle || tab.pageTitle} (Tab {tab.tabId})</option>)}
-                  </select>
+                  <p className="hint">开启识图的话排版效果会更好，但是可能消耗更多额度。开启状态下会自动识图并把图片放到合适的位置。</p>
+                </div>
+              </label>
+
+              <div className="toggle-row" style={{ flexDirection: 'column', gap: 6 }}>
+                <label className="check-inline" style={{ margin: 0 }}>
+                  <input type="checkbox" disabled={rewriting} checked={autoHumanize} onChange={e => setAutoHumanize(e.target.checked)} />
+                  <span><strong>自动去 AI 味精修</strong> <span className="muted">（说人话规则）</span></span>
                 </label>
-              )
-            ) : (
-              <p className="muted">未检测到已打开的公众号图文编辑页。在同窗口另一标签页打开公众号编辑页后点「检测编辑页」，即可一键复刻并自动填充排版。</p>
+                {autoHumanize && (
+                  <div style={{ width: '100%' }}>
+                    <div className="segmented three">
+                      {humanizeModes.map(m => (
+                        <button key={m} type="button" disabled={rewriting} aria-pressed={humanizeMode === m} onClick={() => setHumanizeMode(m)}>
+                          {HUMANIZE_MODE_META[m].label.split('（')[0]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {targetPlatform === 'wechat' && (
+              <div className="publish-bar" data-tour="wechat-publish">
+                <div className="row" style={{ marginBottom: 6 }}>
+                  <span className="control-label" style={{ margin: 0 }}>公众号排版风格</span>
+                  <div className="row-wrap">
+                    <span className={`badge ${wechatTabs.length ? '' : 'badge-neutral'}`}>
+                      {wechatTabs.length ? `已连编辑页 (${wechatTabs.length})` : '未开编辑页'}
+                    </span>
+                    <button type="button" className="btn-sm" disabled={scanningTabs || rewriting} onClick={() => void scanWechatTabs(true)}>
+                      {scanningTabs ? '检测中…' : '检测'}
+                    </button>
+                  </div>
+                </div>
+                <select aria-label="公众号排版风格" disabled={rewriting} value={wechatTheme} onChange={e => setWechatTheme(e.target.value as WechatTheme)}>
+                  {WECHAT_THEME_CATALOG.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </select>
+                <p className="hint">{WECHAT_THEME_MAP[wechatTheme].tagline}</p>
+                {wechatTabs.length > 1 && (
+                  <label style={{ marginTop: 8, marginBottom: 0 }}>选择目标编辑页
+                    <select value={selectedWechatTabId ?? ''} onChange={e => setSelectedWechatTabId(Number(e.target.value))}>
+                      {wechatTabs.map(tab => <option key={tab.tabId} value={tab.tabId}>{tab.currentDraftTitle || tab.pageTitle} (Tab {tab.tabId})</option>)}
+                    </select>
+                  </label>
+                )}
+              </div>
             )}
-          </div>}
-          <label>补充要求（可选）<input type="text" disabled={rewriting} value={extraNote} onChange={e => setExtraNote(e.target.value)} placeholder={context.kind === 'repo' ? '如：侧重非程序员也能看懂、重点讲部署门槛、控制在 1000 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'} /></label>
-          {canTransform ? (
-            <>
-              {hasWechatApi && (
-                <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('push-api')} disabled={!readyToTransform || rewriting}>
-                  {rewriting ? '正在生成并推送到公众号草稿箱…' : context.kind === 'repo' ? '一键整理开源推荐并直推公众号草稿箱（API）' : `一键${ACTION_LABELS[quickAction]}并直推公众号草稿箱（API）`}
-                </button>
-              )}
-              {hasWechatEditor && (
-                <button type="button" className={hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('fill-editor')} disabled={!readyToTransform || rewriting}>
-                  {rewriting ? '正在生成并填充到公众号…' : context.kind === 'repo' ? '一键整理开源推荐并填充到公众号编辑页' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
-                </button>
-              )}
-              <button type="button" className={hasWechatEditor || hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('save')} disabled={!readyToTransform || rewriting}>
-                {rewriting ? '正在解析并生成…' : context.kind === 'repo' ? `一键整理为${TARGET_LABELS[targetPlatform]}推荐并保存` : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
-              </button>
-            </>
-          ) : (
-            <p className="muted">{context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」。'}</p>
-          )}
-          {rewriteError && <p role="alert" className="error">{rewriteError}</p>}</article>
+
+            <details className="fold">
+              <summary>补充要求（可选{extraNote.trim() ? ' · 已填写' : ''}）</summary>
+              <input
+                type="text"
+                disabled={rewriting}
+                value={extraNote}
+                onChange={e => setExtraNote(e.target.value)}
+                placeholder={context.kind === 'repo' ? '如：非程序员也能看懂、控制在 1000 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'}
+              />
+            </details>
+
+            {canTransform ? (
+              <div className="cta-stack">
+                {hasWechatApi && (
+                  <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('push-api')} disabled={!readyToTransform || rewriting}>
+                    {rewriting ? '正在处理并推入草稿箱…' : context.kind === 'repo' ? '整理并直推公众号草稿箱' : `一键${ACTION_LABELS[quickAction]}并直推公众号草稿箱`}
+                  </button>
+                )}
+                {hasWechatApi && hasWechatEditor ? (
+                  <div className="cta-row">
+                    <button type="button" className="secondary-btn" onClick={() => void transformCurrentPage('fill-editor')} disabled={!readyToTransform || rewriting}>
+                      填充到编辑页
+                    </button>
+                    <button type="button" className="secondary-btn" onClick={() => void transformCurrentPage('save')} disabled={!readyToTransform || rewriting}>
+                      仅生成并保存
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {hasWechatEditor && (
+                      <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('fill-editor')} disabled={!readyToTransform || rewriting}>
+                        {rewriting ? '正在生成并填充…' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
+                      </button>
+                    )}
+                    <button type="button" className={hasWechatEditor || hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('save')} disabled={!readyToTransform || rewriting}>
+                      {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="muted" style={{ marginTop: 10 }}>
+                {context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」。'}
+              </p>
+            )}
+            {rewriteError && <p role="alert" className="error">{rewriteError}</p>}
+          </article>
         </> : <Workspace section={section} openedDraftId={openedDraftId} openedNotice={openedNotice} consent={consent} onRevokeConsent={handleRevokeConsent} onNotify={pushNotice} />}
       </section>
       <OnboardingTour
