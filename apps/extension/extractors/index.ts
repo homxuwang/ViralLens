@@ -47,6 +47,65 @@ function note(root: ParentNode, url: string, platform: NoteContent['platform'], 
     extractionMethod: 'visible-dom', extractionConfidence: 'low', capturedAt: new Date().toISOString(),
   };
 }
+const XHS_NOISE_IMG_RE = /(?:\/avatar\/|sns-avatar|fe-platform|picasso-static|\/emoji\/|icon\.png|\.svg(?:\?|$))/i;
+
+function extractCssBgUrl(el: Element, base: string): string | null {
+  const bg = el.getAttribute('style') ?? '';
+  const match = bg.match(/background-image\s*:\s*url\((['"]?)([^'")]+)\1\)/i);
+  return match?.[2] ? safeUrl(match[2], base) : null;
+}
+
+function collectXiaohongshuNoteImages(doc: Document, root: ParentNode, url: string): string[] {
+  const ordered: string[] = [];
+  const seenKey = new Set<string>();
+  const pushUrl = (raw: string | null | undefined) => {
+    const href = safeUrl(raw, url);
+    if (!href || XHS_NOISE_IMG_RE.test(href)) return;
+    // Deduplicate identical CDN asset paths regardless of minor query parameters.
+    const parsed = new URL(href);
+    const key = `${parsed.hostname}${parsed.pathname}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    ordered.push(href);
+  };
+
+  // 1. Official Xiaohongshu note cover (首图) from OpenGraph metadata.
+  const ogImg = doc.querySelector('meta[property="og:image"], meta[name="og:image"]')?.getAttribute('content');
+  pushUrl(ogImg);
+
+  // 2. Real non-duplicate carousel slides ordered by data-swiper-slide-index (skip Swiper's cloned .swiper-slide-duplicate!).
+  const slideNodes = Array.from(root.querySelectorAll('.swiper-slide:not(.swiper-slide-duplicate), .note-slider-img, .media-container .img-container, .media-container'))
+    .filter(el => !el.closest('.swiper-slide-duplicate, .avatar, .avatar-wrapper, .comment-item, .comments-container'));
+
+  const indexedSlides = slideNodes.map((el, domIdx) => {
+    const rawIdx = el.getAttribute('data-swiper-slide-index') ?? el.closest('[data-swiper-slide-index]')?.getAttribute('data-swiper-slide-index');
+    const parsedIdx = rawIdx !== null && rawIdx !== undefined && /^\d+$/.test(rawIdx) ? Number(rawIdx) : 1000 + domIdx;
+    return { el, sortIdx: parsedIdx };
+  }).sort((a, b) => a.sortIdx - b.sortIdx);
+
+  for (const { el } of indexedSlides) {
+    pushUrl(extractCssBgUrl(el, url));
+    for (const img of Array.from(el.querySelectorAll('img'))) {
+      if (img.closest('.swiper-slide-duplicate, .avatar, .avatar-wrapper, .comment-item, .comments-container')) continue;
+      const w = Number(img.getAttribute('width') || 0);
+      if (w > 0 && w < 80) continue;
+      pushUrl(img.getAttribute('data-src') || img.getAttribute('src'));
+    }
+  }
+
+  // 3. Fallback to any non-avatar, non-comment image inside the note container if slide selectors didn't match.
+  if (!ordered.length) {
+    for (const img of Array.from(root.querySelectorAll('img'))) {
+      if (img.closest('.swiper-slide-duplicate, .avatar, .avatar-wrapper, .comment-item, .comments-container')) continue;
+      const w = Number(img.getAttribute('width') || 0);
+      if (w > 0 && w < 80) continue;
+      pushUrl(img.getAttribute('data-src') || img.getAttribute('src'));
+    }
+  }
+
+  return ordered.slice(0, 9);
+}
+
 export class XiaohongshuExtractor implements PlatformExtractor {
   canHandle(url: string) { return classifyPage(url).platform === 'xiaohongshu'; }
   extractCurrentPage(doc: Document, url: string): ExtractResult {
@@ -59,7 +118,14 @@ export class XiaohongshuExtractor implements PlatformExtractor {
     for (const root of roots) {
       const href = creator ? safeUrl(root.querySelector('a[href*="/explore/"], a[href*="/discovery/item/"]')?.getAttribute('href'), url) : url;
       if (!href) continue;
-      const item = note(root, href, 'xiaohongshu', creator ? undefined : '.media-container img, .swiper-slide img, .note-slider-img img');
+      const item = note(root, href, 'xiaohongshu', creator ? undefined : '.media-container img, .swiper-slide:not(.swiper-slide-duplicate) img, .note-slider-img img');
+      if (!creator) {
+        const orderedImages = collectXiaohongshuNoteImages(doc, root, href);
+        if (orderedImages.length) {
+          item.images = orderedImages;
+          if (item.noteType === 'unknown') item.noteType = 'image';
+        }
+      }
       item.author ??= author;
       if (item.title || item.content || item.images.length) notes.push(item);
     }

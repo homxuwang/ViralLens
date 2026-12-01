@@ -3,6 +3,8 @@ import { generate, loadSettings } from './ai';
 import { extractSchema, type NoteContent } from './models';
 import { classifyPage, githubRepoSlug, isKnownPlatformHost, isReadableWebUrl, xPostId } from './page-context';
 import { saveContent } from './storage';
+import { auditAiSmell, buildHumanizerPrompt, HUMANIZER_ZH_RULES, type HumanizeMode } from './humanizer';
+import { stripWechatEditorialNotes } from './wechat-publish';
 
 export type QuickAction = 'rewrite' | 'summarize';
 export type TargetPlatform = 'wechat' | 'xiaohongshu' | 'x';
@@ -13,6 +15,8 @@ export interface QuickTransformOptions {
   target?: TargetPlatform;
   level?: RewriteLevel;
   extraNote?: string;
+  autoHumanize?: boolean;
+  humanizeMode?: HumanizeMode;
 }
 
 export const TARGET_LABELS: Record<TargetPlatform, string> = {
@@ -41,21 +45,18 @@ export const LEVEL_DESCRIPTIONS: Record<QuickAction, Record<RewriteLevel, { labe
 
 export const ANTI_AI_GUIDELINES = [
   '去 AI 味写作约束：',
-  '1. 直接说人话，第一句就切入具体观察、问题或结论，禁用“在当今……时代”“随着……发展”“不可否认”“值得注意的是”“总而言之”“综上所述”“一文读懂”“干货满满”“建议收藏”“深度解析”“重磅”“赋能”“闭环”等套话。',
-  '2. 禁止机械排比和反复套用“不是……而是……”“与其说……不如说……”；不要每段都用“首先、其次、再次、最后”或“**四字标题**：解释”的模板化句式。',
-  '3. 保留原文的具体细节、案例、数字和真实体感，不要把具体内容洗成空洞方法论；长短句自然交错，像真人在写给同行或朋友看。',
-  '4. 严守事实边界：绝不补造数字、引语、来源或传播热度；未经证实的说法自然归因给原作者，不强行拔高升华，不硬凑鸡汤结尾。',
+  HUMANIZER_ZH_RULES,
 ].join('\n');
 
 const TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
-  wechat: '目标平台形式：微信公众号文章。输出 1 个自然克制的主标题（# 标题）、简短导语、2–4 个有推进感的分节小标题（##）与适合手机阅读的短段落正文（每段 2–4 句）、自然收尾。避免公文腔和教科书式总结。',
-  xiaohongshu: '目标平台形式：小红书图文笔记。输出 2–3 个真实不标题党的备选标题、口语化分段正文（像真人在分享实测或思考，每段 1–3 句）、末尾 3–5 个精准话题标签（#标签）及简短配图建议。严禁满屏 emoji 堆砌（全文最多 0–3 个点缀，禁止每行开头放 emoji）。',
+  wechat: '目标平台形式：微信公众号文章。输出 1 个自然克制的主标题（# 标题）、1 行精炼摘要（摘要：...）、简短导语、2–4 个有推进感的分节小标题（##）与适合手机阅读的短段落正文（每段 2–4 句）、自然收尾。避免公文腔和教科书式总结。严禁在正文里输出「配图建议」「插图建议」「封面文案」「封面建议」「话题标签」或任何给作者看的内部提示。',
+  xiaohongshu: '目标平台形式：小红书图文笔记。输出 2–3 个真实不标题党的备选标题、口语化分段正文（像真人在分享实测或思考，每段 1–3 句）、末尾 3–5 个精准话题标签（#标签）。严禁满屏 emoji 堆砌（全文最多 0–3 个点缀，禁止每行开头放 emoji）。',
   x: '目标平台形式：X（Twitter）帖子。信息量精炼时输出 1 条高密度单帖（约 280 字内）；内容较丰富时拆分为 3–6 条编号串推（1/、2/……）。首句直接抛核心信息或具体反差，短句克制、去翻译腔、不滥用感叹号和 hashtag（0–2 个或不用）。',
 };
 
 const GITHUB_TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
-  wechat: '任务：将这个 GitHub 开源项目整理为微信公众号推荐文章。输出：1 个真实克制的主标题（# 标题）、1 行摘要（摘要：...，便于自动填充公众号摘要）、开篇直接点出它解决的具体痛点、核心功能拆解、适用人群与典型场景、基于 README 的快速上手/部署要点、客观局限或使用前提（如协议/依赖），并在文末保留真实 GitHub 开源地址链接。禁用“震撼/重磅/吊打/彻底颠覆”等营销词，严禁编造未提及的 Star 数、性能跑分或安装命令。',
-  xiaohongshu: '任务：将这个 GitHub 开源项目整理为小红书推荐笔记。输出：2–3 个接地气不夸张的备选标题、口语化短段正文（一句话说清它能帮你解决什么 → 3 个最实用亮点 → 适合谁用与上手难度 → 坦诚提一句局限或门槛）、保留项目名与 GitHub 仓库路径（如 owner/repo）、末尾 3–5 个精准标签（如 #开源项目 #效率工具）及封面/配图建议（可提示截取项目 README 演示图）。严禁满屏 emoji 堆砌（全文最多 0–3 个，禁止每行开头放 emoji），严禁编造功能或命令。',
+  wechat: '任务：将这个 GitHub 开源项目整理为微信公众号推荐文章。输出：1 个真实克制的主标题（# 标题）、1 行摘要（摘要：...，便于自动填充公众号摘要）、开篇直接点出它解决的具体痛点、核心功能拆解、适用人群与典型场景、基于 README 的快速上手/部署要点、客观局限或使用前提（如协议/依赖），并在文末保留真实 GitHub 开源地址链接。禁用“震撼/重磅/吊打/彻底颠覆”等营销词，严禁编造未提及的 Star 数、性能跑分或安装命令，严禁输出「配图建议」「封面文案」等内部备注。',
+  xiaohongshu: '任务：将这个 GitHub 开源项目整理为小红书推荐笔记。输出：2–3 个接地气不夸张的备选标题、口语化短段正文（一句话说清它能帮你解决什么 → 3 个最实用亮点 → 适合谁用与上手难度 → 坦诚提一句局限或门槛）、保留项目名与 GitHub 仓库路径（如 owner/repo）、末尾 3–5 个精准标签（如 #开源项目 #效率工具）。严禁满屏 emoji 堆砌（全文最多 0–3 个，禁止每行开头放 emoji），严禁编造功能或命令。',
   x: '任务：将这个 GitHub 开源项目整理为 X（Twitter）推荐帖。信息简洁时输出 1 条高密度单帖，内容较丰富时输出 3–5 条编号串推（1/、2/……）。首句直击它解决的真实痛点并给出项目名与 GitHub 链接，中间用短句交代核心能力与局限，去翻译腔、不喊口号。',
 };
 
@@ -247,8 +248,26 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
   }
 
   const input = buildQuickTransformPrompt(post, { action, target, level, extraNote: options.extraNote }, images.length > 0);
-  const body = (await generate(settings, 'rewrite', input, images)).trim();
+  let body = (await generate(settings, 'quickTransform', input, images)).trim();
   if (!body) throw new Error('模型返回了空稿，请重试。');
+
+  // Optional 2nd pass: run embedded Chinese Humanizer (shuorenhua / Humanizer-zh) when AI-smell cues are detected.
+  if (options.autoHumanize) {
+    const audit = auditAiSmell(body);
+    if (audit.hits.length > 0 || audit.score < 92) {
+      try {
+        const mode: HumanizeMode = options.humanizeMode ?? (target === 'wechat' ? 'colloquial' : 'natural');
+        const refined = (await generate(settings, 'humanize', buildHumanizerPrompt(body, mode, audit))).trim();
+        if (refined) body = refined;
+      } catch {
+        // Keep first-pass draft safely if second pass times out or hits rate limit.
+      }
+    }
+  }
+
+  if (target === 'wechat') {
+    body = stripWechatEditorialNotes(body).markdown || body;
+  }
 
   const title = body.split('\n').find(line => line.trim())?.replace(/^#+\s*/, '').trim();
   const fallbackTitle = `${TARGET_LABELS[target]}${ACTION_LABELS[action]}`;

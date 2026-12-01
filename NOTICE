@@ -12,3 +12,7 @@ and the original author copyright and attribution information.
 Third-Party Open-Source Components:
 - @wenyan-md/core (https://github.com/caol64/wenyan-core) — Licensed under the Apache License, Version 2.0.
   Used for WeChat Official Account Markdown typesetting themes, syntax highlighting, and footnote conversion.
+- Chinese De-AI Writing Ruleset in apps/extension/lib/humanizer.ts is adapted from MIT-licensed open-source projects:
+  * MrGeDiao/shuorenhua (https://github.com/MrGeDiao/shuorenhua, MIT License)
+  * op7418/Humanizer-zh (https://github.com/op7418/Humanizer-zh, MIT License)
+  * pencil20388-eng/stop-slop-zh (https://github.com/pencil20388-eng/stop-slop-zh, MIT License)

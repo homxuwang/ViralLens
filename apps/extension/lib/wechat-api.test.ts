@@ -213,4 +213,31 @@ describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿�
     expect(draftBody.articles[0]!.content).toContain('https://mmbiz.qpic.cn/mmbiz_png/x_img/0');
     expect(draftBody.articles[0]!.content).not.toContain('pbs.twimg.com');
   });
+
+  it('小红书来源推送时同步申请图床域名权限，且首图仅下载一次即可同时用作正文首图与公众号封面', async () => {
+    await authorizeWechatApi({ wechatApiProxy: '' }, ['https://www.xiaohongshu.com/explore/note123']);
+    expect(requestPermission).toHaveBeenCalledWith({
+      origins: ['https://api.weixin.qq.com/*', 'https://*.xhscdn.com/*', 'https://*.xiaohongshu.com/*'],
+    });
+
+    const xhsFirstImg = 'https://sns-webpic-qc.xhscdn.com/first_cover.png';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-xhs', expires_in: 7200 }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { 'Content-Type': 'image/png' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://mmbiz.qpic.cn/mmbiz_png/xhs_first/0' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'thumb-xhs-cover' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-xhs-1' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushDraftToWechatApi(baseSettings, '# 小红书转公众号\n\n开头正文。', {
+      extraImages: [xhsFirstImg],
+      coverUrl: xhsFirstImg,
+    });
+    expect(res.mediaId).toBe('draft-xhs-1');
+    expect(res.uploadedImages).toBe(1);
+    expect(res.coverSource).toBe('article-image');
+    // Must download xhsFirstImg only ONCE (5 total fetch calls, not 6) and with referrerPolicy: 'no-referrer'.
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ referrerPolicy: 'no-referrer' }));
+  });
 });

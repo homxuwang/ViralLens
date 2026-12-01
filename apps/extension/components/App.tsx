@@ -40,11 +40,13 @@ import {
   type WechatEditorTab,
 } from '../lib/wechat-publish';
 import { authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
+import { HUMANIZE_MODE_META, type HumanizeMode } from '../lib/humanizer';
 
 const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
 const actions: QuickAction[] = ['rewrite', 'summarize'];
 const targets: TargetPlatform[] = ['wechat', 'xiaohongshu', 'x'];
 const levels: RewriteLevel[] = ['light', 'medium', 'deep'];
+const humanizeModes: HumanizeMode[] = ['natural', 'colloquial', 'plain'];
 
 export function App() {
   const [section, setSection] = useState(0);
@@ -58,6 +60,8 @@ export function App() {
   const [quickAction, setQuickAction] = useState<QuickAction>('rewrite');
   const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>('wechat');
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
+  const [autoHumanize, setAutoHumanize] = useState(true);
+  const [humanizeMode, setHumanizeMode] = useState<HumanizeMode>('colloquial');
   const [wechatTheme, setWechatTheme] = useState<WechatTheme>('auto');
   const [wechatTabs, setWechatTabs] = useState<WechatEditorTab[]>([]);
   const [selectedWechatTabId, setSelectedWechatTabId] = useState<number>();
@@ -229,23 +233,29 @@ export function App() {
     );
     try {
       // Request optional host permission immediately during the active click user gesture (before slow LLM calls).
+      // Also authorize image CDNs for the current source page (e.g., xhscdn.com for Xiaohongshu first image) so cover & inline images never hit CORS!
       if (mode === 'push-api') {
-        await authorizeWechatApi({ wechatApiProxy });
+        await authorizeWechatApi({ wechatApiProxy }, [page.url]);
       }
       const id = await quickRewrite(page.url, {
         action: quickAction,
         target: targetPlatform,
         level: rewriteLevel,
         extraNote,
+        autoHumanize,
+        humanizeMode,
       });
       let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
       let popupTone: NoticeTone = 'success';
       const saved = await library.records.get(id);
+      const sourceImages = saved?.original?.images ?? [];
+      const firstSourceImage = sourceImages[0] ?? '';
       if (saved && mode === 'fill-editor' && selectedWechatTabId !== undefined) {
         const settings = await loadSettings();
         const fillResult = await fillWechatEditorTab(selectedWechatTabId, saved.body, wechatTheme, {
           author: settings.wechatAuthor,
-          images: saved.original?.images ?? [],
+          images: sourceImages,
+          coverUrl: firstSourceImage,
           stripAuxNotes: true,
         });
         if (fillResult.ok) {
@@ -271,13 +281,22 @@ export function App() {
         const settings = await loadSettings();
         const res = await pushDraftToWechatApi(settings, saved.body, {
           theme: wechatTheme,
-          extraImages: saved.original?.images ?? [],
+          extraImages: sourceImages,
+          coverUrl: firstSourceImage,
           sourceUrl: saved.sourceUrl,
           stripAuxNotes: true,
         });
+        const coverNameMap: Record<string, string> = {
+          'local-file': '本地封面',
+          'ai-or-url': '原帖首图',
+          'article-image': '原帖首图',
+          'default-media-id': '默认永久素材',
+          'auto-card': '自动标题封面卡',
+        };
         const warnText = res.warnings.length ? ` 注意：${res.warnings.join(' ')}` : '';
         const themeNote = res.resolvedThemeLabel ? `排版：${res.resolvedThemeLabel} · ` : '';
-        popupMsg = `已自动生成并推送成品草稿到公众号「草稿箱」（${themeNote}转存插图 ${res.uploadedImages} 张，未自动发布），请前往草稿箱预览后发布。${warnText}`;
+        const coverNote = `封面：${coverNameMap[res.coverSource] ?? res.coverSource} · `;
+        popupMsg = `已自动生成并推送成品草稿到公众号「草稿箱」（${themeNote}${coverNote}转存插图 ${res.uploadedImages} 张，未自动发布），请前往草稿箱预览后发布。${warnText}`;
         popupTone = res.warnings.length ? 'warning' : 'success';
       }
       setOpenedDraftId(id);
@@ -346,6 +365,24 @@ export function App() {
               <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
               <p className="muted">{levelMeta.hint}</p>
             </div>
+            <div className="control-group">
+              <label style={{ margin: '6px 0 4px' }}>
+                <input type="checkbox" disabled={rewriting} checked={autoHumanize} onChange={e => setAutoHumanize(e.target.checked)} />
+                自动跑一遍「说人话」去 AI 味精修（推荐 · 融合开源 shuorenhua / Humanizer-zh 规则）
+              </label>
+              {autoHumanize && (
+                <>
+                  <div className="segmented three">
+                    {humanizeModes.map(m => (
+                      <button key={m} type="button" disabled={rewriting} aria-pressed={humanizeMode === m} onClick={() => setHumanizeMode(m)}>
+                        {HUMANIZE_MODE_META[m].label.split('（')[0]}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="muted">{HUMANIZE_MODE_META[humanizeMode].hint}</p>
+                </>
+              )}
+            </div>
           </div>
           {targetPlatform === 'wechat' && <div className="publish-box" data-tour="wechat-publish">
             <div className="row">
@@ -357,7 +394,7 @@ export function App() {
                 {WECHAT_THEME_CATALOG.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
               </select>
             </label>
-            <p className="muted" style={{ margin: '2px 0 8px' }}>{WECHAT_THEME_MAP[wechatTheme].tagline}</p>
+            <p className="muted" style={{ margin: '2px 0 8px' }}>{WECHAT_THEME_MAP[wechatTheme].tagline}；推送草稿箱时优先拿原帖首图（如小红书首图）当封面并插在正文开头。</p>
             {wechatTabs.length > 0 ? (
               wechatTabs.length === 1 ? (
                 <p className="muted">已检测到公众号编辑页：{wechatTabs[0]!.currentDraftTitle || wechatTabs[0]!.pageTitle}</p>

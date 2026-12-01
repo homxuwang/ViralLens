@@ -48,13 +48,26 @@ it.each([
 ])('采集 $platform 内容、调用模型并保存来源', async note => {
   captured(note);
   await expect(quickRewrite(note.sourceUrl)).resolves.toBe('draft-id');
-  expect(generate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'byok' }), 'rewrite', expect.stringContaining('原帖正文'), note.images);
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({ mode: 'byok' }), 'quickTransform', expect.stringContaining('原帖正文'), note.images);
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     title: '新标题',
     body: '# 新标题\n\n原创稿',
     sourceUrl: note.sourceUrl,
     original: note,
     meta: { action: 'rewrite', target: 'wechat', level: 'medium' },
+  }));
+});
+
+it('开启 autoHumanize 时检出 AI 味会自动二次精修，并彻底清理公众号正文中的配图建议备注', async () => {
+  generate
+    .mockResolvedValueOnce('# 测试标题\n\n在当今时代，值得注意的是，这不仅是工具，更是范式转移。\n\n配图建议：做一张简洁封面图，不要放截图。')
+    .mockResolvedValueOnce('# 测试标题\n\n这个工具直接帮你省了半小时排版时间。\n\n配图建议：做一张简洁封面图，不要放截图。');
+
+  await expect(quickRewrite(post.sourceUrl, { target: 'wechat', autoHumanize: true, humanizeMode: 'colloquial' })).resolves.toBe('draft-id');
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(generate.mock.calls[1]?.[1]).toBe('humanize');
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    body: '# 测试标题\n\n这个工具直接帮你省了半小时排版时间。',
   }));
 });
 

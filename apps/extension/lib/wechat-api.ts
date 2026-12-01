@@ -62,18 +62,65 @@ export function resolveWechatApiBase(proxy?: string): string {
   return raw.replace(/\/$/, '');
 }
 
-export async function authorizeWechatApi(settings: Pick<Settings, 'wechatApiProxy'>): Promise<void> {
+function collectImageCdnOrigins(urls: string[]): string[] {
+  const origins = new Set<string>();
+  for (const raw of urls) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') continue;
+      const host = parsed.hostname.toLowerCase();
+      if (host.includes('xiaohongshu.com') || host.includes('xhscdn.com')) {
+        origins.add('https://*.xhscdn.com/*');
+        origins.add('https://*.xiaohongshu.com/*');
+      } else if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com') || host.includes('twimg.com')) {
+        origins.add('https://pbs.twimg.com/*');
+      } else if (host.includes('weixin.qq.com') || host.includes('qpic.cn')) {
+        origins.add('https://mmbiz.qpic.cn/*');
+      } else if (host === 'github.com' || host.endsWith('.githubusercontent.com')) {
+        origins.add('https://raw.githubusercontent.com/*');
+        origins.add('https://user-images.githubusercontent.com/*');
+        origins.add('https://github.com/*');
+      } else if (parsed.protocol === 'https:') {
+        origins.add(`${parsed.origin}/*`);
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+  return [...origins];
+}
+
+export async function authorizeWechatApi(
+  settings: Pick<Settings, 'wechatApiProxy'>,
+  extraUrls: string[] = [],
+): Promise<void> {
   const base = resolveWechatApiBase(settings.wechatApiProxy);
   const origin = new URL(base).origin;
-  const origins = [`${origin}/*`];
+  const requiredOrigins = [`${origin}/*`];
+  const optionalImageOrigins = collectImageCdnOrigins(extraUrls).filter(o => !requiredOrigins.includes(o));
+  const allOrigins = [...requiredOrigins, ...optionalImageOrigins];
+
   if (typeof browser.permissions?.contains === 'function') {
-    const alreadyGranted = await browser.permissions.contains({ origins }).catch(() => false);
-    if (alreadyGranted) return;
+    const allGranted = await browser.permissions.contains({ origins: allOrigins }).catch(() => false);
+    if (allGranted) return;
   }
-  const granted = await browser.permissions.request({ origins });
-  if (!granted) {
-    throw new Error(`未授予公众号接口域名访问权限（${origin}）`);
+
+  // Request API + image CDN permissions together in the active click gesture.
+  const grantedAll = await browser.permissions.request({ origins: allOrigins }).catch(() => false);
+  if (grantedAll) return;
+
+  // If user declined extra image CDNs, still verify/request the mandatory WeChat API origin alone.
+  if (optionalImageOrigins.length > 0) {
+    if (typeof browser.permissions?.contains === 'function') {
+      const apiGranted = await browser.permissions.contains({ origins: requiredOrigins }).catch(() => false);
+      if (apiGranted) return;
+    }
+    const grantedApi = await browser.permissions.request({ origins: requiredOrigins }).catch(() => false);
+    if (grantedApi) return;
   }
+
+  throw new Error(`未授予公众号接口域名访问权限（${origin}）`);
 }
 
 export function formatWechatApiError(errcode: number, errmsg = ''): string {
@@ -294,7 +341,11 @@ export async function normalizeImageForWechat(blob: Blob, fallbackBase = 'image'
 }
 
 async function fetchImageBlob(url: string, fallbackBase = 'image'): Promise<{ blob: Blob; filename: string }> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
+  const response = await fetch(url, {
+    referrerPolicy: 'no-referrer',
+    credentials: 'omit',
+    signal: AbortSignal.timeout(25000),
+  });
   if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）`);
   const blob = await response.blob();
   return normalizeImageForWechat(blob, fallbackBase);
@@ -401,11 +452,13 @@ export async function pushDraftToWechatApi(
   let finalHtml = payload.bodyHtml;
   let uploadedImages = 0;
   let firstArticleImageBlob: { blob: Blob; filename: string } | null = null;
+  const fetchedCache = new Map<string, { blob: Blob; filename: string }>();
 
   for (const imgUrl of payload.images) {
     if (/^https?:\/\/mmbiz\.qpic\.cn\//i.test(imgUrl)) continue;
     try {
       const fetched = await fetchImageBlob(imgUrl, `img_${uploadedImages + 1}`);
+      fetchedCache.set(imgUrl, fetched);
       const wxUrl = await uploadWechatBodyImage(base, token, fetched.blob, fetched.filename);
       if (!firstArticleImageBlob) firstArticleImageBlob = fetched;
       const escapedUrl = imgUrl.replace(/&/g, '&amp;');
@@ -423,7 +476,8 @@ export async function pushDraftToWechatApi(
     }
   }
 
-  // Resolve mandatory thumb_media_id in lazy priority order with safe fallback.
+  // Resolve mandatory thumb_media_id in priority order:
+  // 1) local cover file -> 2) explicit coverUrl (AI cover or Xiaohongshu/source first image) -> 3) first body image -> 4) default media_id -> 5) auto title card.
   let thumbMediaId = '';
   let coverSource: WechatDraftPushResult['coverSource'] = 'auto-card';
 
@@ -432,12 +486,20 @@ export async function pushDraftToWechatApi(
     thumbMediaId = await uploadWechatCoverMaterial(base, token, normalized.blob, normalized.filename);
     coverSource = 'local-file';
   } else if (options.coverUrl?.trim()) {
+    const targetCoverUrl = options.coverUrl.trim();
     try {
-      const fetched = await fetchImageBlob(options.coverUrl.trim(), 'cover');
+      const fetched = fetchedCache.get(targetCoverUrl) ?? await fetchImageBlob(targetCoverUrl, 'cover');
       thumbMediaId = await uploadWechatCoverMaterial(base, token, fetched.blob, fetched.filename);
-      coverSource = 'ai-or-url';
-    } catch {
-      warnings.push('已生成的封面图拉取受限，已自动回退其他封面来源。');
+      coverSource = fetchedCache.has(targetCoverUrl) ? 'article-image' : 'ai-or-url';
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '拉取失败';
+      void appendDebugLog({
+        level: 'warn',
+        scope: 'wechat-api',
+        summary: '封面图拉取或上传受限，准备回退其他封面来源',
+        detail: `${sanitizeUrlForLog(targetCoverUrl)} | ${reason}`,
+      });
+      warnings.push('封面图拉取或上传受限，已自动回退其他封面来源。');
     }
   }
 
@@ -445,7 +507,14 @@ export async function pushDraftToWechatApi(
     try {
       thumbMediaId = await uploadWechatCoverMaterial(base, token, firstArticleImageBlob.blob, firstArticleImageBlob.filename);
       coverSource = 'article-image';
-    } catch {
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '上传受限';
+      void appendDebugLog({
+        level: 'warn',
+        scope: 'wechat-api',
+        summary: '正文首图上传为封面受限，回退默认封面卡',
+        detail: reason,
+      });
       warnings.push('正文首图上传为封面受限，已自动回退默认封面卡。');
     }
   }

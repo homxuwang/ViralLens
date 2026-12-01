@@ -142,37 +142,48 @@ export function injectImagesIntoMarkdown(markdown: string, extraImages: string[]
     };
   }
 
+  // Place the lead image (e.g., Xiaohongshu first image) right after the opening paragraph so readers see it immediately.
+  const leadInsertAt = blocks.length > 1 && /^#{1,4}\s+/.test(blocks[0]!.trim()) ? 1 : 0;
+  const remaining = candidates.slice(1);
   const out: string[] = [];
-  const step = Math.max(1, Math.floor(blocks.length / (candidates.length + 1)));
-  let imgIdx = 0;
+  let remainingIdx = 0;
+  const tailCount = Math.max(1, blocks.length - 1 - leadInsertAt);
+  const step = remaining.length ? Math.max(1, Math.floor(tailCount / (remaining.length + 1))) : 1;
 
   for (let i = 0; i < blocks.length; i++) {
     out.push(blocks[i]!);
-    const shouldInsert = imgIdx < candidates.length && ((i + 1) % step === 0 || i === blocks.length - 1);
-    if (shouldInsert) {
-      out.push(`![插图 ${imgIdx + 1}](${candidates[imgIdx]!})`);
-      imgIdx++;
+    if (i === leadInsertAt) {
+      out.push(`![插图 1](${candidates[0]!})`);
+      continue;
+    }
+    if (i > leadInsertAt && remainingIdx < remaining.length) {
+      const offset = i - leadInsertAt;
+      if (offset % step === 0 || i === blocks.length - 1) {
+        out.push(`![插图 ${remainingIdx + 2}](${remaining[remainingIdx]!})`);
+        remainingIdx++;
+      }
     }
   }
-  while (imgIdx < candidates.length) {
-    out.push(`![插图 ${imgIdx + 1}](${candidates[imgIdx]!})`);
-    imgIdx++;
+  while (remainingIdx < remaining.length) {
+    out.push(`![插图 ${remainingIdx + 2}](${remaining[remainingIdx]!})`);
+    remainingIdx++;
   }
 
   return { markdown: out.join('\n\n'), insertedCount: candidates.length };
 }
 
+const EDITORIAL_META_RE = /^(?:(?:>|#{1,4}|[-*+]|\d+[.)、])\s*)*(?:[*_`【[（(]\s*)*(?:封面文案|配图建议|插图建议|封面图建议|封面建议|配图与封面建议|封面与配图建议|配图说明|配图提示|图片建议|封面设计建议|话题标签|推荐标签)(?:\s*[*_`】\]）)])*\s*(?:[:：]|$)/;
+
 function stripTrailingAuxNotes(lines: string[]): { lines: string[]; stripped: boolean } {
   const result: string[] = [];
   let skipping = false;
   let stripped = false;
-  const auxHeaderRe = /^(?:\*\*|#{1,4}\s*)?(?:封面文案|配图建议|封面图建议)(?:\*\*)?\s*[:：]?/;
-  const nextSectionRe = /^(?:#{1,4}\s+|\*\*(?:[^*]+)\*\*\s*[:：])/;
+  const nextHeadingRe = /^#{1,4}\s+/;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? '';
     const trimmed = line.trim();
-    if (auxHeaderRe.test(trimmed)) {
+    if (EDITORIAL_META_RE.test(trimmed)) {
       skipping = true;
       stripped = true;
       continue;
@@ -181,7 +192,8 @@ function stripTrailingAuxNotes(lines: string[]): { lines: string[]; stripped: bo
       if (!trimmed) {
         continue;
       }
-      if (nextSectionRe.test(trimmed) && !auxHeaderRe.test(trimmed)) {
+      // Resume only if a genuine non-meta markdown heading begins a new article section.
+      if (nextHeadingRe.test(trimmed) && !EDITORIAL_META_RE.test(trimmed)) {
         skipping = false;
         result.push(line);
       }
@@ -189,7 +201,25 @@ function stripTrailingAuxNotes(lines: string[]): { lines: string[]; stripped: bo
     }
     result.push(line);
   }
+
+  // Clean up any dangling separator lines (--- / ***) left at the bottom after stripping meta notes.
+  while (result.length > 0) {
+    const tail = (result[result.length - 1] ?? '').trim();
+    if (!tail || /^(?:-{3,}|\*{3,}|_{3,})$/.test(tail)) {
+      if (stripped || !tail) {
+        result.pop();
+        continue;
+      }
+    }
+    break;
+  }
+
   return { lines: result, stripped };
+}
+
+export function stripWechatEditorialNotes(markdown: string): { markdown: string; stripped: boolean } {
+  const { lines, stripped } = stripTrailingAuxNotes(markdown.replace(/\r\n?/g, '\n').split('\n'));
+  return { markdown: lines.join('\n').trim(), stripped };
 }
 
 export function parseWechatDraft(
