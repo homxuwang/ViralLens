@@ -11,6 +11,7 @@ import {
   prepareVisionThumbnails,
 } from './vision-images';
 import { appendDebugLog } from './debug-log';
+import { cacheImagesForUrls } from './image-cache';
 
 export type QuickAction = 'rewrite' | 'summarize';
 export type TargetPlatform = 'wechat' | 'xiaohongshu' | 'x';
@@ -24,6 +25,7 @@ export interface QuickTransformOptions {
   autoHumanize?: boolean;
   humanizeMode?: HumanizeMode;
   useVisionLayout?: boolean;
+  cacheImages?: boolean;
 }
 
 export const TARGET_LABELS: Record<TargetPlatform, string> = {
@@ -252,12 +254,23 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
   if (!post) throw new Error('未采集到当前页面的正文，请展开全文后重试。');
   if (post.noteType === 'video') throw new Error('一键改写/总结暂不支持纯视频帖。视频请进入单篇分析（可粘贴字幕）。');
 
+  if (options.cacheImages && post.images.length > 0) {
+    await cacheImagesForUrls(post.images, {
+      tabId: tab.id,
+      sourceUrl: post.sourceUrl,
+      maxCount: 9,
+    });
+  }
+
   const wantVisionLayout = options.useVisionLayout === true && settings.mode === 'byok';
   let visionOriginalUrls: string[] = [];
   let modelImages: string[] = [];
 
   if (wantVisionLayout && post.images.length > 0) {
-    const prepared = await prepareVisionThumbnails(post.images, 6);
+    const prepared = await prepareVisionThumbnails(post.images, 6, {
+      tabId: tab.id,
+      sourceUrl: post.sourceUrl,
+    });
     visionOriginalUrls = prepared.map(entry => entry.originalUrl);
     modelImages = prepared.map(entry => entry.payloadUrl);
   } else if (

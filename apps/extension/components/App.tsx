@@ -244,6 +244,7 @@ export function App() {
       } else if (useVisionLayout) {
         await authorizeImageCdns([page.url]);
       }
+      const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
       const id = await quickRewrite(page.url, {
         action: quickAction,
         target: targetPlatform,
@@ -252,6 +253,7 @@ export function App() {
         autoHumanize,
         humanizeMode,
         useVisionLayout,
+        cacheImages: true,
       });
       let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
       let popupTone: NoticeTone = 'success';
@@ -292,6 +294,7 @@ export function App() {
           extraImages: sourceImages,
           coverUrl: firstSourceImage,
           sourceUrl: saved.sourceUrl,
+          tabId: activeTab?.id,
           stripAuxNotes: true,
         });
         const coverNameMap: Record<string, string> = {

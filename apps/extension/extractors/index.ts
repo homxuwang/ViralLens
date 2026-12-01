@@ -61,12 +61,16 @@ function collectXiaohongshuNoteImages(doc: Document, root: ParentNode, url: stri
   const pushUrl = (raw: string | null | undefined) => {
     const href = safeUrl(raw, url);
     if (!href || XHS_NOISE_IMG_RE.test(href)) return;
-    // Deduplicate identical CDN asset paths regardless of minor query parameters.
+    // Deduplicate identical CDN asset paths and upgrade plain http:// Xiaohongshu CDN URLs to https://.
     const parsed = new URL(href);
+    if (parsed.protocol === 'http:' && /(?:^|\.)(?:xhscdn\.com|xiaohongshu\.com)$/i.test(parsed.hostname)) {
+      parsed.protocol = 'https:';
+    }
+    const normalized = parsed.href;
     const key = `${parsed.hostname}${parsed.pathname}`;
     if (seenKey.has(key)) return;
     seenKey.add(key);
-    ordered.push(href);
+    ordered.push(normalized);
   };
 
   // 1. Official Xiaohongshu note cover (首图) from OpenGraph metadata.

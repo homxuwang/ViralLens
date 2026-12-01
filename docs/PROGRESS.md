@@ -1,7 +1,11 @@
 # 开发进度
 
-## 2026-11-30 侧边栏 UI 整体精简重构 + 开源排版 / 去 AI 味 / 识图配图排版
+## 2026-11-30 侧边栏 UI 整体精简重构 + 浏览器本地图片缓存防外链转存失败 + 开源排版 / 去 AI 味 / 识图配图排版
 
+- **浏览器本地图片缓存与外链转存全面加固（`apps/extension/lib/image-cache.ts`、`apps/extension/lib/storage.ts`、`apps/extension/lib/wechat-api.ts`、`apps/extension/extractors/index.ts`）**：
+  - **定位并根治小红书仅第 1 张图成功、其余 5 张外链转存失败**：小红书 `og:image` 首图多为 `https://`，而轮播图 DOM 节点多为明文 `http://sns-webpic-qc.xhscdn.com/...`，导致与 Chrome MV3 `optional_host_permissions: ['https://*/*']` 不匹配；同时微信 `media/uploadimg` 严格要求 JPG/PNG 且 `< 1 MB`。
+  - **浏览器本地图片缓存（Dexie v2 `imageCache`）**：在采集/一键改写阶段即把原图自动缓存到浏览器 IndexedDB（最多保留最近 60 张），扩展直连优先升级常见图床 `http:// → https://` 并自动重试；若仍遇严格 Referer/登录态防盗链，自动通过 `scripting.executeScript` 从当前原网页标签页直接抓取并落盘缓存；后续推送公众号草稿箱、重复推送或识图排版时直接读取本地 Blob 经浏览器 `FormData` 发送，不再受外链防盗链或关闭原网页影响。
+  - **严格适配微信 `media/uploadimg` 1 MB 上限与合并告警**：为正文插图启用渐进式 Canvas JPEG 压缩（严格压至 ≤ 950 KB 且转码 GIF/WebP/AVIF），同时把多张失败提示合并为 1 条带真实原因的清晰告警（不再刷屏重复 5 次），并在「设置 → AI 模型」顶部补充「导入 / 备份配置」快捷入口、在「备份与日志」展示已缓存图片数量与清空入口。
 - **侧边栏 UI 整体重构与信息减负（`apps/extension/entrypoints/sidepanel/style.css`、`apps/extension/components/App.tsx`、`apps/extension/components/Workspace.tsx`、`apps/extension/lib/onboarding.ts`）**：
   - **顶部导航精简为四大分区**：将原先 6 格双排导航收敛为清爽的 4 格单排导航「一键创作 / 深度工具 / 我的稿件 / 设置」；「深度工具」内用轻量二级切换条收纳「博主研究 / 单篇分析 / 跨平台创作」。
   - **「设置」拆分为 4 个独立子标签页**：拆为「AI 模型 / 公众号 / 备份与日志 / 关于」，不再把 5 张长卡片和 80 条日志同时堆在一屏；把生图模型、连通性测试、公众号高级选项（默认封面 `media_id` / 自有反代）改为默认折叠的 `<details>` 面板，并保持新手引导锚点 `[data-tour="ai-config"]` 默认可见。

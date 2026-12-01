@@ -1,4 +1,5 @@
 import { appendDebugLog, sanitizeUrlForLog } from './debug-log';
+import { fetchAndCacheImage } from './image-cache';
 
 export interface VisionImageEntry {
   index: number; // 1-based index matching 【图 1】 / {{IMG_1}}
@@ -77,6 +78,7 @@ async function compressBlobForVision(blob: Blob, maxDim = 768): Promise<string |
 export async function prepareVisionThumbnails(
   imageUrls: string[],
   maxCount = 6,
+  options: { tabId?: number; sourceUrl?: string } = {},
 ): Promise<VisionImageEntry[]> {
   const uniqueUrls = Array.from(new Set(imageUrls.map(u => u.trim()).filter(u => /^https?:\/\//i.test(u)))).slice(0, maxCount);
   if (!uniqueUrls.length) return [];
@@ -84,13 +86,10 @@ export async function prepareVisionThumbnails(
   const entries = await Promise.all(
     uniqueUrls.map(async (originalUrl, idx): Promise<VisionImageEntry> => {
       try {
-        const res = await fetch(originalUrl, {
-          referrerPolicy: 'no-referrer',
-          credentials: 'omit',
-          signal: AbortSignal.timeout(15000),
+        const blob = await fetchAndCacheImage(originalUrl, {
+          tabId: options.tabId,
+          sourceUrl: options.sourceUrl,
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
         const compressed = await compressBlobForVision(blob, 768);
         if (compressed) {
           return { index: idx + 1, originalUrl, payloadUrl: compressed, inlined: true };

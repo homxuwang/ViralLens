@@ -65,6 +65,7 @@ import {
 } from '../lib/privacy';
 import type { NoticeTone } from '../lib/notice';
 import { clearDebugLogs, formatDebugLogsText, loadDebugLogs, type DebugLogEntry } from '../lib/debug-log';
+import { cacheImagesForUrls, clearImageCache, countCachedImages } from '../lib/image-cache';
 
 type SettingsTab = 'model' | 'wechat' | 'ops' | 'about';
 type StudioTab = 'publish' | 'format' | 'humanize';
@@ -126,6 +127,7 @@ export function Workspace({
   const [wechatApiTest, setWechatApiTest] = useState<WechatApiTestResult>();
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(true);
   const [debugLogs, setDebugLogs] = useState<DebugLogEntry[]>([]);
+  const [cachedImageCount, setCachedImageCount] = useState(0);
 
   useEffect(() => {
     loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败'));
@@ -136,6 +138,7 @@ export function Workspace({
     // Reset to AI Model tab so onboarding tour anchor [data-tour="ai-config"] is always visible.
     setSettingsTab('model');
     void loadDebugLogs().then(setDebugLogs).catch(() => undefined);
+    void countCachedImages().then(setCachedImageCount).catch(() => undefined);
   }, [section]);
 
   useEffect(() => {
@@ -236,6 +239,12 @@ export function Workspace({
             ? JSON.stringify({ creator: nextProfile, summary: summarizeSamples(merged), notes: merged }, null, 2)
             : JSON.stringify(merged, null, 2),
     );
+    const collectedImages = merged.flatMap(n => n.images).slice(0, 9);
+    if (collectedImages.length > 0) {
+      void cacheImagesForUrls(collectedImages, { tabId: tab.id, sourceUrl: data.url, maxCount: 9 })
+        .then(() => countCachedImages().then(setCachedImageCount))
+        .catch(() => undefined);
+    }
     setStatus(`本次采集 ${data.notes.length} 篇，去重后合计 ${merged.length} 篇。${data.warnings.join(' ')}`);
   }
 
@@ -669,7 +678,17 @@ export function Workspace({
             <article data-tour="ai-config">
               <div className="card-head">
                 <h2>模型配置</h2>
-                <span className={`badge ${modelReady ? '' : 'badge-warn'}`}>{modelReady ? '已配置' : '待配置'}</span>
+                <div className="row-wrap">
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    disabled={busy}
+                    onClick={() => setSettingsTab('ops')}
+                  >
+                    导入 / 备份配置
+                  </button>
+                  <span className={`badge ${modelReady ? '' : 'badge-warn'}`}>{modelReady ? '已配置' : '待配置'}</span>
+                </div>
               </div>
               <p className="muted" style={{ marginTop: 0 }}>所有密钥仅保存在本浏览器，绝不上传给开发者。</p>
 
@@ -917,6 +936,15 @@ export function Workspace({
                     }}
                   />
                 </label>
+                <div className="divider" />
+                <div className="row">
+                  <span className="muted">本地图片缓存（防外链转存失败）：已缓存 {cachedImageCount} 张</span>
+                  {action('清空图片缓存', async () => {
+                    await clearImageCache();
+                    setCachedImageCount(0);
+                    setStatus('本地浏览器图片缓存已清空', 'info');
+                  }, 'btn-sm')}
+                </div>
               </article>
 
               <article>

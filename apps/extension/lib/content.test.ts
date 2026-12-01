@@ -109,3 +109,22 @@ it('提取 GitHub 开源项目元数据、README 正文并过滤徽章图标', (
   expect(result.notes[0]?.content).toContain('pnpm install && pnpm build');
   expect(result.notes[0]?.images).toEqual(['https://raw.githubusercontent.com/homxuwang/ViralLens/main/demo.png']);
 });
+
+it('小红书单篇笔记提取优先保留首图并自动将明文 http:// 轮播图升级为 https://', () => {
+  document.head.innerHTML = '<meta property="og:image" content="https://sns-webpic-qc.xhscdn.com/cover_1" />';
+  document.body.innerHTML = `
+    <div id="noteContainer">
+      <div class="swiper-slide swiper-slide-duplicate"><img src="http://sns-webpic-qc.xhscdn.com/slide_last" /></div>
+      <div class="swiper-slide" data-swiper-slide-index="0"><img src="http://sns-webpic-qc.xhscdn.com/cover_1" /></div>
+      <div class="swiper-slide" data-swiper-slide-index="1"><img src="http://sns-webpic-qc.xhscdn.com/slide_2" /></div>
+      <div id="detail-title">实测分享</div>
+      <div id="detail-desc">正文内容</div>
+    </div>
+  `;
+  const result = extractPage(document, 'https://www.xiaohongshu.com/explore/note999');
+  expect(result.notes).toHaveLength(1);
+  expect(result.notes[0]?.images).toEqual([
+    'https://sns-webpic-qc.xhscdn.com/cover_1',
+    'https://sns-webpic-qc.xhscdn.com/slide_2',
+  ]);
+});

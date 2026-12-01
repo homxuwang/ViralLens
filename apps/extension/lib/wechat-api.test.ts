@@ -32,6 +32,7 @@ import {
   pushDraftToWechatApi,
   testWechatApiConnection,
 } from './wechat-api';
+import { clearImageCache, putCachedImageBlob } from './image-cache';
 
 const baseSettings = {
   wechatAppId: 'wx1234567890abcdef',
@@ -41,8 +42,9 @@ const baseSettings = {
   wechatDefaultThumbMediaId: '',
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks();
+  await clearImageCache();
   storageGet.mockResolvedValue({});
   storageSet.mockResolvedValue(undefined);
   storageRemove.mockResolvedValue(undefined);
@@ -239,5 +241,63 @@ describe('微信公众号开发者接口（stable_token / 连通测试 / 草稿�
     // Must download xhsFirstImg only ONCE (5 total fetch calls, not 6) and with referrerPolicy: 'no-referrer'.
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(fetchMock.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ referrerPolicy: 'no-referrer' }));
+  });
+
+  it('优先发送浏览器本地已缓存的图片 Blob 到微信接口，不再重新请求防盗链外链', async () => {
+    const httpXhsImg = 'http://sns-webpic-qc.xhscdn.com/cached_slide_2.png';
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' });
+    await putCachedImageBlob(httpXhsImg, pngBlob, 'https://www.xiaohongshu.com/explore/note123');
+
+    const fetchMock = vi.fn()
+      // 1. stable_token
+      .mockResolvedValueOnce(new Response(JSON.stringify({ access_token: 'tok-cache', expires_in: 7200 }), { status: 200 }))
+      // 2. uploadimg directly (NO external fetch to xhscdn!)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ url: 'https://mmbiz.qpic.cn/mmbiz_png/from_cache/0' }), { status: 200 }))
+      // 3. add_material (cover)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'thumb-from-cache' }), { status: 200 }))
+      // 4. draft/add
+      .mockResolvedValueOnce(new Response(JSON.stringify({ media_id: 'draft-from-cache' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushDraftToWechatApi(baseSettings, '# 浏览器本地缓存图片推稿\n\n正文段落。', {
+      extraImages: [httpXhsImg],
+      coverUrl: httpXhsImg,
+    });
+    expect(res.mediaId).toBe('draft-from-cache');
+    expect(res.uploadedImages).toBe(1);
+    expect(res.coverSource).toBe('article-image');
+    expect(res.warnings).toHaveLength(0);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls.some(c => String(c[0]).includes('xhscdn.com'))).toBe(false);
+  });
+
+  it('多张外链图片转存失败时合并为 1 条带原因的告警，不再重复刷屏', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/cgi-bin/stable_token')) {
+        return Promise.resolve(new Response(JSON.stringify({ access_token: 'tok-fail', expires_in: 7200 }), { status: 200 }));
+      }
+      if (url.includes('/cgi-bin/material/add_material')) {
+        return Promise.resolve(new Response(JSON.stringify({ media_id: 'auto-thumb-fail' }), { status: 200 }));
+      }
+      if (url.includes('/cgi-bin/draft/add')) {
+        return Promise.resolve(new Response(JSON.stringify({ media_id: 'draft-fail' }), { status: 200 }));
+      }
+      return Promise.resolve(new Response('Forbidden', { status: 403 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await pushDraftToWechatApi(baseSettings, '# 多图失败合并告警\n\n正文。', {
+      extraImages: [
+        'https://blocked.example.com/1.png',
+        'https://blocked.example.com/2.png',
+        'https://blocked.example.com/3.png',
+      ],
+    });
+    expect(res.mediaId).toBe('draft-fail');
+    expect(res.uploadedImages).toBe(0);
+    expect(res.warnings).toHaveLength(1);
+    expect(res.warnings[0]).toContain('有 3 张外链插图未能自动转存');
+    expect(res.warnings[0]).toContain('HTTP 403');
   });
 });
