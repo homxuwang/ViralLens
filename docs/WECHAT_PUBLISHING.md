@@ -14,8 +14,8 @@
 | 准备工作 | 无需 AppID/AppSecret/IP 白名单；只需打开「写新图文」编辑页 | 在「AI 设置」填写 `AppID` + `AppSecret`，并把出口 IP 加入白名单（或配置自有反代） |
 | 正文写入机制 | 优先通过 Chrome MV3 `scripting.executeScript({ world: 'MAIN' })` 调用微信官方 **`window.__MP_Editor_JSAPI__`** (`mp_editor_set_content`)；旧版编辑器回退分离 DOM/粘贴 | 直接调用 `POST /cgi-bin/draft/add`（`article_type: "news"`） |
 | 标题 / 作者 / 摘要 | 结合占位锚点（`请在这里输入标题`/`请输入作者`/`从这里开始写正文`）与位置严格分离填充，绝不把正文灌入标题 | 原生 JSON 字段精确写入（标题 ≤ 64 字、作者 ≤ 8 字、摘要 ≤ 120 字） |
-| 插图处理 | 自动将原帖/GitHub README/AI 生成图插入 Markdown 正文（首图自动放于开头导语后），随富文本写入编辑器 | 推送时自动申请原帖图床域名权限并携带 `no-referrer` 拉取，转码为标准 JPEG 后调用 `POST /cgi-bin/media/uploadimg` 转存为微信图床 `mmbiz.qpic.cn` 链接 |
-| 封面处理 | 尝试调用微信官方 `mp_editor_change_cover` 自动设置原帖首图为封面（若外链受限不阻塞正文） | 优先复用原帖首图（如小红书 `og:image` / 非重复首张轮播图）：按「本地封面 → AI 封面 / 原帖首图 → 正文首图 → 默认 `media_id` → 自动渲染 900×383 标题封面卡」上传永久素材 `material/add_material` |
+| 插图处理 | 支持勾选「开启识图智能配图」（本地压缩 base64 传多模态模型按 `{{IMG_k}}` 精准图文对应）；未开启时自动将首图放于开头导语后并均匀分布插图 | 推送时自动申请原帖图床域名权限并携带 `no-referrer` 拉取，转码为标准 JPEG 后调用 `POST /cgi-bin/media/uploadimg` 转存为微信图床 `mmbiz.qpic.cn` 链接 |
+| 封面处理 | 尝试调用微信官方 `mp_editor_change_cover` 自动设置原帖首图（或识图选定封面）为封面 | 优先复用识图选定封面 / 原帖首图（如小红书 `og:image` / 非重复首张轮播图）：按「本地封面 → AI 封面 / 原帖首图 → 正文首图 → 默认 `media_id` → 自动渲染 900×383 标题封面卡」上传永久素材 `material/add_material` |
 
 ---
 

@@ -1,7 +1,12 @@
 # 开发进度
 
-## 2026-11-30 集成开源「文颜」排版引擎 + 开源中文去 AI 味引擎 + 修复配图备注泄露与小红书首图封面
+## 2026-11-30 集成开源「文颜」排版引擎 + 开源中文去 AI 味引擎 + 识图图文对应排版 + 修复配图备注泄露与小红书首图封面
 
+- **多模态「开启识图智能配图」与图文精准对应排版（`apps/extension/lib/vision-images.ts`）**：
+  - 在「当前页面」新增可持久保存的勾选项「开启识图智能配图（自动识图并把每张图放到最合适的文字位置）」，并醒目提示「开启识图的话排版效果会更好，但是可能消耗更多额度」。
+  - 开启时先在浏览器本地将原帖图片（最多 6 张）按 `no-referrer` 拉取并压缩为 768px JPEG base64 缩略图（彻底解决小红书 `xhscdn.com` 防盗链导致海外模型读不到图的问题），并在 `apps/extension/lib/ai.ts` 为 OpenAI 兼容（含 `gpt-6.1-sol`）、Claude、Gemini 三端统一补齐带 `【图 1】`~`【图 N】` 编号的多模态识图协议。
+  - 模型看懂每张图后直接在对应段落下方输出 `{{IMG_编号}}` 与可选 `{{COVER_编号}}`，程序自动还原为高分辨率原图并保留精确图文位置（`injectImagesIntoMarkdown` 检测到已定位插图时不再机械重插）；若所选模型不支持看图自动回退纯文字模式不中断流程。
+  - 在「我的内容」审核区同步新增「AI 识图配图排版」按钮，支持对已有草稿一键重新识图并把原图放到对应段落。
 - **嵌入开源中文去 AI 味引擎（`apps/extension/lib/humanizer.ts`）**：调研并基于 MIT 协议的 [`MrGeDiao/shuorenhua`](https://github.com/MrGeDiao/shuorenhua)（2.9k Stars）、[`op7418/Humanizer-zh`](https://github.com/op7418/Humanizer-zh) 与 [`pencil20388-eng/stop-slop-zh`](https://github.com/pencil20388-eng/stop-slop-zh) 二次开发并内置至 ViralLens：
   - 新增本地零 Token「AI 味体检打分」（`auditAiSmell`，覆盖草稿备注残留、起跑铺垫、假对比、黑话宣传腔、编号体、进行+动词翻译腔、破折号滥用、对话残留等 9 类中文模式，输出 0–100 自然度分与具体命中位置）。
   - 支持三种风格（「公众号口语化」「说人话」「写平实」），在「当前页面」默认开启生成后自动二次去 AI 味精修（仅在检出 AI 味时触发），并在「我的内容」审核区提供实时 AI 味体检卡与「一键去 AI 味精修」按钮；已在 `NOTICE` 补齐 MIT 开源署名。
@@ -10,7 +15,7 @@
 - **复用 GitHub 开源排版引擎**：集成 Apache-2.0 协议的开源公众号排版核心库 [`caol64/wenyan-core`](https://github.com/caol64/wenyan-core)（`@wenyan-md/core`），新增 `apps/extension/lib/wechat-formatter.ts`，并在根目录 `NOTICE` 与 `docs/WECHAT_PUBLISHING.md` 补充开源署名与技术说明；在 `apps/extension/wxt.config.ts` 中通过轻量空桩屏蔽未使用的可选 `mermaid` 依赖以控制扩展体积。
 - **10 套公众号主题 + 智能自动匹配**：完整内置文颜 8 套主题（物理猫·薄荷、青金商务、少数派杂志、橙心暖意、彩虹清新、玉米暖黄、紫韵优雅、经典默认）与 ViralLens 2 套经典主题（深绿质感、极简黑白），并默认启用「智能自动匹配（推荐）」，按文章题材特征自动挑选最搭主题并展示匹配理由；支持 GFM 表格、Mac 风格代码高亮、外链自动转文末脚注（防止公众号吞链）与 MathJax 数学公式转 SVG，同时保留微信 2026 `plugin_spec.html` 规范清洗与 XSS 防护。
 - **AI 智能精排 + 实时排版预览**：在 `apps/extension/lib/prompts.ts` 新增 `wechatFormat` 提示词并在「我的内容」审核区新增「AI 智能精排（自动整理小标题 / 金句 / 短段）」按钮与可展开的「实时排版预览」卡片；同步修复 `apps/extension/lib/wechat-api.ts` 转存含 `&` 查询参数的外链图片（如 X 配图）时同步替换 HTML 转义后的 `&amp;` 地址，使官方草稿箱 API 与编辑页 JSAPI 双路线共享同一套开源排版效果。
-- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、87 项 Vitest 单测（13 文件）与 `pnpm zip` 均通过；真实公众号草稿箱推送已实测打通，待用户复验去 AI 味、配图清理与小红书首图封面效果。
+- **本地自动化验证**：扩展与 Worker TypeScript 检查、`pnpm lint`、92 项 Vitest 单测（14 文件）与 `pnpm zip` 均通过；真实公众号草稿箱推送已实测打通，待用户复验识图图文对应、去 AI 味、配图清理与小红书首图封面效果。
 
 ## 2026-11-29 开源协议、作者署名、用户隐私授权与公众号跨 Tab 填充
 

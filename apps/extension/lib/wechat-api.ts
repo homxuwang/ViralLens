@@ -123,6 +123,16 @@ export async function authorizeWechatApi(
   throw new Error(`未授予公众号接口域名访问权限（${origin}）`);
 }
 
+export async function authorizeImageCdns(urls: string[]): Promise<boolean> {
+  const origins = collectImageCdnOrigins(urls);
+  if (!origins.length) return true;
+  if (typeof browser.permissions?.contains === 'function') {
+    const already = await browser.permissions.contains({ origins }).catch(() => false);
+    if (already) return true;
+  }
+  return browser.permissions?.request ? browser.permissions.request({ origins }).catch(() => false) : false;
+}
+
 export function formatWechatApiError(errcode: number, errmsg = ''): string {
   if (errcode === 40164 || errcode === 61004) {
     const ipMatch = errmsg.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);

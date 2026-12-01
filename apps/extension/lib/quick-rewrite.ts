@@ -5,6 +5,12 @@ import { classifyPage, githubRepoSlug, isKnownPlatformHost, isReadableWebUrl, xP
 import { saveContent } from './storage';
 import { auditAiSmell, buildHumanizerPrompt, HUMANIZER_ZH_RULES, type HumanizeMode } from './humanizer';
 import { stripWechatEditorialNotes } from './wechat-publish';
+import {
+  applyVisionImagePlaceholders,
+  buildVisionPlacementInstructions,
+  prepareVisionThumbnails,
+} from './vision-images';
+import { appendDebugLog } from './debug-log';
 
 export type QuickAction = 'rewrite' | 'summarize';
 export type TargetPlatform = 'wechat' | 'xiaohongshu' | 'x';
@@ -17,6 +23,7 @@ export interface QuickTransformOptions {
   extraNote?: string;
   autoHumanize?: boolean;
   humanizeMode?: HumanizeMode;
+  useVisionLayout?: boolean;
 }
 
 export const TARGET_LABELS: Record<TargetPlatform, string> = {
@@ -76,19 +83,24 @@ const LEVEL_INSTRUCTIONS: Record<QuickAction, Record<RewriteLevel, string>> = {
 export function buildQuickTransformPrompt(
   post: Pick<NoteContent, 'platform' | 'title' | 'content' | 'author' | 'sourceUrl'>,
   options: QuickTransformOptions = {},
-  hasImages = false,
+  imagesInfo: boolean | number = false,
 ): string {
   const action: QuickAction = options.action ?? 'rewrite';
   const target: TargetPlatform = options.target ?? 'wechat';
   const level: RewriteLevel = options.level ?? 'medium';
   const extra = options.extraNote?.trim();
   const isGithub = post.platform === 'github';
+  const imageCount = typeof imagesInfo === 'number' ? imagesInfo : imagesInfo ? 1 : 0;
+  const hasImages = imageCount > 0;
+  const visionPlacement = options.useVisionLayout && hasImages
+    ? buildVisionPlacementInstructions(imageCount)
+    : '';
 
   return [
     isGithub ? GITHUB_TARGET_INSTRUCTIONS[target] : TARGET_INSTRUCTIONS[target],
     LEVEL_INSTRUCTIONS[action][level],
     ANTI_AI_GUIDELINES,
-    hasImages ? '仅引用实际可辨认的图像信息，不脑补看不清的细节。' : '仅依据提供的文字内容，不推测未提供图片或视频的画面。',
+    visionPlacement || (hasImages ? '仅引用实际可辨认的图像信息，不脑补看不清的细节。' : '仅依据提供的文字内容，不推测未提供图片或视频的画面。'),
     extra ? `用户补充要求：${extra}` : '',
     `来源素材：\n${JSON.stringify({ platform: post.platform, title: post.title, content: post.content, author: post.author, sourceUrl: post.sourceUrl })}`,
   ].filter(Boolean).join('\n\n');
@@ -240,16 +252,70 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
   if (!post) throw new Error('未采集到当前页面的正文，请展开全文后重试。');
   if (post.noteType === 'video') throw new Error('一键改写/总结暂不支持纯视频帖。视频请进入单篇分析（可粘贴字幕）。');
 
-  const images = settings.mode === 'byok' && settings.vision && (settings.provider === 'openai' || settings.provider === 'custom')
-    ? post.images.filter(img => img.startsWith('https://')).slice(0, 4)
-    : [];
-  if (!(post.title.trim() || post.content.trim() || images.length)) {
-    throw new Error('当前页面没有可处理的正文。纯图片素材需要开启兼容视觉模型。');
+  const wantVisionLayout = options.useVisionLayout === true && settings.mode === 'byok';
+  let visionOriginalUrls: string[] = [];
+  let modelImages: string[] = [];
+
+  if (wantVisionLayout && post.images.length > 0) {
+    const prepared = await prepareVisionThumbnails(post.images, 6);
+    visionOriginalUrls = prepared.map(entry => entry.originalUrl);
+    modelImages = prepared.map(entry => entry.payloadUrl);
+  } else if (
+    options.useVisionLayout === undefined &&
+    settings.mode === 'byok' &&
+    settings.vision &&
+    (settings.provider === 'openai' || settings.provider === 'custom')
+  ) {
+    modelImages = post.images.filter(img => img.startsWith('https://')).slice(0, 4);
   }
 
-  const input = buildQuickTransformPrompt(post, { action, target, level, extraNote: options.extraNote }, images.length > 0);
-  let body = (await generate(settings, 'quickTransform', input, images)).trim();
+  if (!(post.title.trim() || post.content.trim() || modelImages.length)) {
+    throw new Error('当前页面没有可处理的正文。纯图片素材需要开启识图功能并使用支持看图的模型。');
+  }
+
+  const input = buildQuickTransformPrompt(
+    post,
+    { action, target, level, extraNote: options.extraNote, useVisionLayout: wantVisionLayout },
+    modelImages.length,
+  );
+
+  let body = '';
+  if (wantVisionLayout && modelImages.length > 0) {
+    try {
+      body = (await generate({ ...settings, vision: true }, 'quickTransform', input, modelImages)).trim();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      void appendDebugLog({
+        level: 'warn',
+        scope: 'llm',
+        summary: '识图调用受限，已自动回退纯文字模式继续生成',
+        detail: msg,
+      });
+      const fallbackInput = buildQuickTransformPrompt(
+        post,
+        { action, target, level, extraNote: options.extraNote, useVisionLayout: false },
+        0,
+      );
+      body = (await generate(settings, 'quickTransform', fallbackInput, [])).trim();
+      visionOriginalUrls = [];
+    }
+  } else {
+    body = (await generate(settings, 'quickTransform', input, modelImages)).trim();
+  }
   if (!body) throw new Error('模型返回了空稿，请重试。');
+
+  // Resolve {{IMG_k}} and {{COVER_k}} placeholders into high-res original URLs & preferred cover image.
+  let savedOriginal: NoteContent = post;
+  if (visionOriginalUrls.length > 0) {
+    const resolved = applyVisionImagePlaceholders(body, visionOriginalUrls);
+    body = resolved.markdown || body;
+    if (resolved.coverUrl && post.images[0] !== resolved.coverUrl) {
+      savedOriginal = {
+        ...post,
+        images: [resolved.coverUrl, ...post.images.filter(u => u !== resolved.coverUrl)],
+      };
+    }
+  }
 
   // Optional 2nd pass: run embedded Chinese Humanizer (shuorenhua / Humanizer-zh) when AI-smell cues are detected.
   if (options.autoHumanize) {
@@ -276,7 +342,7 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
     kind: 'quick-rewrite',
     body,
     sourceUrl: post.sourceUrl,
-    original: post,
+    original: savedOriginal,
     meta: { action, target, level },
   });
 }

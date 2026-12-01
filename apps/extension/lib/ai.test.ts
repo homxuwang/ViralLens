@@ -109,3 +109,25 @@ it('支持导出与导入配置文件（含密钥完整备份、去密钥安全�
   expect(() => parseSettingsBackup('not-json')).toThrow(/JSON/);
   expect(() => parseSettingsBackup('[]')).toThrow(/格式不正确/);
 });
+
+it('OpenAI 兼容（如 gpt-6.1-sol）、Claude 与 Gemini 均支持带编号的 base64 多模态识图请求', async () => {
+  const sampleDataUrl = 'data:image/jpeg;base64,/9j/4AAQ';
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'gpt识图回复' } }] }))
+    .mockResolvedValueOnce(Response.json({ content: [{ type: 'text', text: 'claude识图回复' }] }))
+    .mockResolvedValueOnce(Response.json({ candidates: [{ content: { parts: [{ text: 'gemini识图回复' }] } }] }));
+  vi.stubGlobal('fetch', fetcher);
+
+  expect(await generate({ ...defaults, key: 'k', model: 'gpt-6.1-sol', vision: true }, 'visionLayout', '正文', [sampleDataUrl])).toBe('gpt识图回复');
+  const openAiBody = JSON.parse(fetcher.mock.calls[0]?.[1].body as string) as { messages: { content: unknown[] }[] };
+  expect(JSON.stringify(openAiBody.messages[1]?.content)).toContain('【图 1】');
+  expect(JSON.stringify(openAiBody.messages[1]?.content)).toContain(sampleDataUrl);
+
+  expect(await generate({ ...defaults, provider: 'claude', endpoint: 'https://api.anthropic.com/v1', key: 'k', model: 'claude', vision: true }, 'visionLayout', '正文', [sampleDataUrl])).toBe('claude识图回复');
+  const claudeBody = JSON.parse(fetcher.mock.calls[1]?.[1].body as string) as { messages: { content: unknown[] }[] };
+  expect(JSON.stringify(claudeBody.messages[0]?.content)).toContain('"media_type":"image/jpeg"');
+
+  expect(await generate({ ...defaults, provider: 'gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta', key: 'k', model: 'gemini', vision: true }, 'visionLayout', '正文', [sampleDataUrl])).toBe('gemini识图回复');
+  const geminiBody = JSON.parse(fetcher.mock.calls[2]?.[1].body as string) as { contents: { parts: unknown[] }[] };
+  expect(JSON.stringify(geminiBody.contents[0]?.parts)).toContain('"mime_type":"image/jpeg"');
+});

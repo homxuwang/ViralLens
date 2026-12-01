@@ -126,9 +126,11 @@ export function extractMarkdownImageUrls(markdown: string): string[] {
 
 export function injectImagesIntoMarkdown(markdown: string, extraImages: string[]): { markdown: string; insertedCount: number } {
   const existing = new Set(extractMarkdownImageUrls(markdown));
+  // If the draft already has positioned images (e.g., placed by Vision AI or user), respect that exact layout.
+  if (existing.size > 0) return { markdown, insertedCount: 0 };
   const candidates = extraImages
     .map(url => safeHttpImageUrl(url))
-    .filter((url): url is string => Boolean(url && !existing.has(url)))
+    .filter((url): url is string => Boolean(url))
     .filter((url, idx, arr) => arr.indexOf(url) === idx)
     .slice(0, 6);
 

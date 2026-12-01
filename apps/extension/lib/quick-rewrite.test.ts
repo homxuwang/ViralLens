@@ -71,6 +71,24 @@ it('开启 autoHumanize 时检出 AI 味会自动二次精修，并彻底清理�
   }));
 });
 
+it('开启 useVisionLayout 时自动传图识图并把 {{IMG_1}} 替换为对应高清原图', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline fallback to url')));
+  load.mockResolvedValue({ mode: 'byok', provider: 'openai', vision: false });
+  generate.mockResolvedValueOnce('{{COVER_1}}\n# 识图标题\n\n第一步说明。\n{{IMG_1}}\n\n总结段。');
+
+  await expect(quickRewrite(post.sourceUrl, { target: 'wechat', useVisionLayout: true })).resolves.toBe('draft-id');
+  expect(generate).toHaveBeenCalledWith(
+    expect.objectContaining({ vision: true }),
+    'quickTransform',
+    expect.stringContaining('{{IMG_编号}}'),
+    ['https://pbs.twimg.com/media/example.jpg'],
+  );
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    body: expect.stringContaining('![插图 1](https://pbs.twimg.com/media/example.jpg)'),
+  }));
+  vi.unstubAllGlobals();
+});
+
 it('支持通用网页通过 scripting 按需提取并一键总结为 X 推文', async () => {
   const webNote: NoteContent = {
     ...post,

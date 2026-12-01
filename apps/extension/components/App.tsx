@@ -39,7 +39,7 @@ import {
   WECHAT_THEME_MAP,
   type WechatEditorTab,
 } from '../lib/wechat-publish';
-import { authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
+import { authorizeImageCdns, authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
 import { HUMANIZE_MODE_META, type HumanizeMode } from '../lib/humanizer';
 
 const sections = ['当前页面', '博主研究', '单篇分析', '跨平台创作', '我的内容', 'AI 设置'];
@@ -62,6 +62,7 @@ export function App() {
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
   const [autoHumanize, setAutoHumanize] = useState(true);
   const [humanizeMode, setHumanizeMode] = useState<HumanizeMode>('colloquial');
+  const [useVisionLayout, setUseVisionLayout] = useState(false);
   const [wechatTheme, setWechatTheme] = useState<WechatTheme>('auto');
   const [wechatTabs, setWechatTabs] = useState<WechatEditorTab[]>([]);
   const [selectedWechatTabId, setSelectedWechatTabId] = useState<number>();
@@ -154,6 +155,11 @@ export function App() {
     void loadSettings()
       .then(s => { setWechatApiReady(hasWechatApiConfig(s)); setWechatApiProxy(s.wechatApiProxy); })
       .catch(() => { setWechatApiReady(false); setWechatApiProxy(''); });
+    void browser.storage.local.get('useVisionLayout')
+      .then(stored => {
+        if (typeof stored.useVisionLayout === 'boolean') setUseVisionLayout(stored.useVisionLayout);
+      })
+      .catch(() => undefined);
     void loadOnboarding()
       .then(state => {
         if (shouldShowOnboarding(state)) {
@@ -225,17 +231,19 @@ export function App() {
     setOpenedNotice(undefined);
     pushNotice(
       mode === 'push-api'
-        ? '正在解析原帖、生成稿件并自动上传插图推送到公众号草稿箱…'
+        ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并推送到公众号草稿箱…' : '正在解析原帖、生成稿件并自动上传插图推送到公众号草稿箱…')
         : mode === 'fill-editor'
-          ? '正在解析原帖、生成稿件并填充到公众号编辑页…'
-          : '正在解析当前页面并调用模型生成…',
+          ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并填充到公众号编辑页…' : '正在解析原帖、生成稿件并填充到公众号编辑页…')
+          : (useVisionLayout ? '正在识图解析当前页面并按图文对应排版生成…' : '正在解析当前页面并调用模型生成…'),
       'loading',
     );
     try {
       // Request optional host permission immediately during the active click user gesture (before slow LLM calls).
-      // Also authorize image CDNs for the current source page (e.g., xhscdn.com for Xiaohongshu first image) so cover & inline images never hit CORS!
+      // Also authorize image CDNs for the current source page (e.g., xhscdn.com for Xiaohongshu first image) so vision & cover upload never hit CORS!
       if (mode === 'push-api') {
         await authorizeWechatApi({ wechatApiProxy }, [page.url]);
+      } else if (useVisionLayout) {
+        await authorizeImageCdns([page.url]);
       }
       const id = await quickRewrite(page.url, {
         action: quickAction,
@@ -244,6 +252,7 @@ export function App() {
         extraNote,
         autoHumanize,
         humanizeMode,
+        useVisionLayout,
       });
       let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
       let popupTone: NoticeTone = 'success';
@@ -364,6 +373,24 @@ export function App() {
             <div className="control-group"><span className="control-label">{quickAction === 'rewrite' ? '改写程度' : '总结深度'}</span>
               <div className="segmented three">{levels.map(item => <button key={item} type="button" disabled={rewriting} aria-pressed={rewriteLevel === item} onClick={() => setRewriteLevel(item)}>{LEVEL_DESCRIPTIONS[quickAction][item].label.replace('（推荐）', '')}</button>)}</div>
               <p className="muted">{levelMeta.hint}</p>
+            </div>
+            <div className="control-group">
+              <label style={{ margin: '6px 0 4px' }}>
+                <input
+                  type="checkbox"
+                  disabled={rewriting}
+                  checked={useVisionLayout}
+                  onChange={e => {
+                    const next = e.target.checked;
+                    setUseVisionLayout(next);
+                    void browser.storage.local.set({ useVisionLayout: next }).catch(() => undefined);
+                  }}
+                />
+                开启识图智能配图（自动识图并把每张图放到最合适的文字位置）
+              </label>
+              <p className="muted" style={{ margin: '0 0 6px' }}>
+                提示：开启识图的话排版效果会更好，但是可能消耗更多额度。开启状态下会自动识图并识别每张原图内容，将其精准插到对应段落下方（如不支持看图会自动回退纯文字模式）。
+              </p>
             </div>
             <div className="control-group">
               <label style={{ margin: '6px 0 4px' }}>

@@ -228,6 +228,12 @@ export function formatConnectionSummary(result: ConnectionTestResult): string {
   return `耗时 ${result.latencyMs} ms · 服务商未返回 Token 统计（已限制最大输出 ${result.maxTokens} tokens）`;
 }
 
+function parseDataImageUrl(raw: string): { mimeType: string; data: string } | null {
+  const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match?.[1] || !match[2]) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
 const chatSchema = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string().min(1) }) })).min(1) });
 export async function generate(settings: Settings, task: Task, input: string, images: string[] = []): Promise<string> {
   if (images.length && !settings.vision) throw new Error('请先配置支持视觉输入的模型并启用视觉能力');
@@ -239,18 +245,44 @@ export async function generate(settings: Settings, task: Task, input: string, im
   if (!settings.key || !settings.model) throw new Error('请先配置 API Key 和模型');
   const base = settings.endpoint.replace(/\/$/, '');
   if (settings.provider === 'claude') {
-    if (images.length) throw new Error('当前 Claude 适配器仅支持文本；视觉分析请使用 OpenAI 兼容视觉模型');
-    const result = z.object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })) }).parse(await jsonRequest(`${base}/messages`, { 'x-api-key': settings.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, { model: settings.model, max_tokens: 8192, system: systemPrompt, messages: [{ role: 'user', content: user }] }));
+    const claudeContent: unknown[] = [{ type: 'text', text: user }];
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i]!;
+      const inline = parseDataImageUrl(img);
+      if (inline) {
+        claudeContent.push({ type: 'text', text: `【图 ${i + 1}】` });
+        claudeContent.push({ type: 'image', source: { type: 'base64', media_type: inline.mimeType, data: inline.data } });
+      } else if (/^https?:\/\//i.test(img)) {
+        claudeContent.push({ type: 'text', text: `【图 ${i + 1}】` });
+        claudeContent.push({ type: 'image', source: { type: 'url', url: img } });
+      }
+    }
+    const result = z.object({ content: z.array(z.object({ type: z.string(), text: z.string().optional() })) }).parse(await jsonRequest(`${base}/messages`, { 'x-api-key': settings.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, { model: settings.model, max_tokens: 8192, system: systemPrompt, messages: [{ role: 'user', content: images.length ? claudeContent : user }] }));
     const text = result.content.map(c => c.text ?? '').join('\n');
     if (!text) throw new Error('模型未返回文本'); return text;
   }
   if (settings.provider === 'gemini') {
-    if (images.length) throw new Error('当前 Gemini 适配器仅支持文本；视觉分析请使用 OpenAI 兼容视觉模型');
-    const result = z.object({ candidates: z.array(z.object({ content: z.object({ parts: z.array(z.object({ text: z.string().optional() })) }) })).min(1) }).parse(await jsonRequest(`${base}/models/${encodeURIComponent(settings.model)}:generateContent`, { 'x-goog-api-key': settings.key }, { system_instruction: { parts: [{ text: systemPrompt }] }, contents: [{ parts: [{ text: user }] }] }));
+    const geminiParts: unknown[] = [{ text: user }];
+    for (let i = 0; i < images.length; i++) {
+      const inline = parseDataImageUrl(images[i]!);
+      if (inline) {
+        geminiParts.push({ text: `【图 ${i + 1}】` });
+        geminiParts.push({ inline_data: { mime_type: inline.mimeType, data: inline.data } });
+      }
+    }
+    if (images.length && geminiParts.length === 1) {
+      throw new Error('Gemini 识图需要浏览器先授权拉取原图转为本地图片数据，请重试或改用 OpenAI 兼容接口。');
+    }
+    const result = z.object({ candidates: z.array(z.object({ content: z.object({ parts: z.array(z.object({ text: z.string().optional() })) }) })).min(1) }).parse(await jsonRequest(`${base}/models/${encodeURIComponent(settings.model)}:generateContent`, { 'x-goog-api-key': settings.key }, { system_instruction: { parts: [{ text: systemPrompt }] }, contents: [{ parts: geminiParts }] }));
     const text = result.candidates[0]!.content.parts.map(p => p.text ?? '').join('\n');
     if (!text) throw new Error('模型未返回文本'); return text;
   }
-  const result = chatSchema.parse(await jsonRequest(chatCompletionsUrl(base), { Authorization: `Bearer ${settings.key}` }, { model: settings.model, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: images.length ? [{ type: 'text', text: user }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : user }] }));
+  const openAiContent: unknown[] = [{ type: 'text', text: user }];
+  for (let i = 0; i < images.length; i++) {
+    openAiContent.push({ type: 'text', text: `【图 ${i + 1}】` });
+    openAiContent.push({ type: 'image_url', image_url: { url: images[i]! } });
+  }
+  const result = chatSchema.parse(await jsonRequest(chatCompletionsUrl(base), { Authorization: `Bearer ${settings.key}` }, { model: settings.model, messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: images.length ? openAiContent : user }] }));
   return result.choices[0]!.message.content;
 }
 

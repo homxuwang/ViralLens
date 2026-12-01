@@ -41,6 +41,12 @@ import {
   type HumanizeMode,
 } from '../lib/humanizer';
 import {
+  applyVisionImagePlaceholders,
+  buildVisionRelayoutPrompt,
+  prepareVisionThumbnails,
+} from '../lib/vision-images';
+import {
+  authorizeImageCdns,
   authorizeWechatApi,
   clearWechatTokenCache,
   hasWechatApiConfig,
@@ -547,6 +553,37 @@ export function Workspace({
               setShowWechatPreview(true);
               setStatus('AI 已完成公众号结构精排（未改动原事实），可在下方预览效果并推送草稿。', 'success');
             })}
+            {availableImages.length > 0 && action(`AI 识图配图排版（看懂 ${availableImages.length} 张原图并放到对应段落）`, async () => {
+              if (!output.trim()) throw new Error('请先填写稿件正文');
+              if (settings.mode !== 'byok') {
+                throw new Error('识图配图排版需在「AI 设置」使用支持看图的自填模型（如 gpt-6.1-sol、GPT-4o、Gemini、Claude）。');
+              }
+              await authorizeImageCdns([outputSource, ...availableImages]);
+              const prepared = await prepareVisionThumbnails(availableImages, 6);
+              if (!prepared.length) throw new Error('没有找到可用的原帖配图');
+              const prompt = buildVisionRelayoutPrompt(output, prepared.length);
+              const relayout = await generate(
+                { ...settings, vision: true },
+                'visionLayout',
+                prompt,
+                prepared.map(p => p.payloadUrl),
+              );
+              const resolved = applyVisionImagePlaceholders(relayout, prepared.map(p => p.originalUrl));
+              const cleaned = stripAuxNotes ? (stripWechatEditorialNotes(resolved.markdown).markdown || resolved.markdown) : resolved.markdown;
+              setOutput(cleaned);
+              setShowWechatPreview(true);
+              setStatus(
+                resolved.placedCount > 0
+                  ? `已完成识图图文对应排版：已自动把 ${resolved.placedCount} 张原图精准放到对应文字下方，可在下方预览效果。`
+                  : '识图完成，但模型认为现有原图与段落匹配度不高，未强行插图（可手动调整）。',
+                resolved.placedCount > 0 ? 'success' : 'warning',
+              );
+            })}
+            {availableImages.length > 0 && (
+              <p className="muted" style={{ margin: '4px 0 6px' }}>
+                提示：开启识图的话排版效果会更好，但是可能消耗更多额度。
+              </p>
+            )}
             {showWechatPreview && (
               <div className="wechat-preview-box">
                 <div className="row" style={{ marginBottom: 8 }}>
