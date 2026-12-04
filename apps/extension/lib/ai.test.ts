@@ -131,3 +131,27 @@ it('OpenAI 兼容（如 gpt-6.1-sol）、Claude 与 Gemini 均支持带编号的
   const geminiBody = JSON.parse(fetcher.mock.calls[2]?.[1].body as string) as { contents: { parts: unknown[] }[] };
   expect(JSON.stringify(geminiBody.contents[0]?.parts)).toContain('"mime_type":"image/jpeg"');
 });
+
+it('将 Cloudflare 523 / 网关 502 / 429 / 401 报错翻译为直白中文并剥离原始 HTML 错误页', async () => {
+  const { formatHttpErrorMessage } = await import('./ai');
+  const cf523 = formatHttpErrorMessage(
+    523,
+    '<!DOCTYPE html> <!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->',
+  );
+  expect(cf523).toContain('Cloudflare HTTP 523');
+  expect(cf523).toContain('不是你的 API Key 或额度问题');
+  expect(cf523).not.toContain('<!DOCTYPE html>');
+
+  expect(formatHttpErrorMessage(502, '<html>Bad Gateway</html>')).toContain('服务网关暂时繁忙');
+  expect(formatHttpErrorMessage(401, '{"error":{"message":"Invalid API key"}}')).toContain('API 鉴权失败');
+  expect(formatHttpErrorMessage(429, '{"error":{"message":"quota exceeded"}}')).toContain('限流或额度不足');
+});
+
+it('配置备份与去密钥导出同步正确处理可选 githubToken', async () => {
+  const { parseSettingsBackup, serializeSettingsBackup } = await import('./ai');
+  const withGh = { ...defaults, githubToken: 'ghp_1234567890abcdef' };
+  expect(parseSettingsBackup(serializeSettingsBackup(withGh, true)).settings.githubToken).toBe('ghp_1234567890abcdef');
+  const stripped = parseSettingsBackup(serializeSettingsBackup(withGh, false));
+  expect(stripped.settings.githubToken).toBe('');
+  expect(stripped.includesSecrets).toBe(false);
+});

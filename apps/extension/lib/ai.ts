@@ -9,6 +9,7 @@ export const settingsSchema = z.object({
   workerUrl: z.string().default(''), token: z.string().default(''),
   wechatAppId: z.string().default(''), wechatAppSecret: z.string().default(''), wechatAuthor: z.string().default(''),
   wechatApiProxy: z.string().default(''), wechatDefaultThumbMediaId: z.string().default(''),
+  githubToken: z.string().default(''),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 export const defaults = settingsSchema.parse({});
@@ -19,7 +20,7 @@ export function serializeSettingsBackup(settings: Settings, includeSecrets = tru
   const normalized = settingsSchema.parse(settings);
   const exported: Settings = includeSecrets
     ? normalized
-    : { ...normalized, key: '', imageKey: '', token: '', wechatAppSecret: '' };
+    : { ...normalized, key: '', imageKey: '', token: '', wechatAppSecret: '', githubToken: '' };
   return JSON.stringify(
     {
       app: 'ViralLens',
@@ -56,7 +57,7 @@ export function parseSettingsBackup(rawText: string): { settings: Settings; incl
   } catch {
     throw new Error('配置文件字段不合法，请确认这是 ViralLens 导出的配置文件');
   }
-  const includesSecrets = Boolean(settings.key || settings.imageKey || settings.token || settings.wechatAppSecret);
+  const includesSecrets = Boolean(settings.key || settings.imageKey || settings.token || settings.wechatAppSecret || settings.githubToken);
   return { settings, includesSecrets };
 }
 
@@ -91,6 +92,9 @@ export async function authorizeAllConfigured(settings: Settings): Promise<string
   if (settings.wechatAppId.trim() && settings.wechatAppSecret.trim()) {
     endpoints.push(settings.wechatApiProxy.trim() || 'https://api.weixin.qq.com');
   }
+  if (settings.githubToken.trim()) {
+    endpoints.push('https://api.github.com', 'https://raw.githubusercontent.com');
+  }
   const origins = Array.from(new Set(endpoints.map(originPatternForEndpoint)));
   if (!origins.length) throw new Error('当前没有需要授权的接口地址，请先填写配置');
   if (typeof browser.permissions?.contains === 'function') {
@@ -104,6 +108,51 @@ export async function authorizeAllConfigured(settings: Settings): Promise<string
 function chatCompletionsUrl(base: string): string {
   const clean = base.replace(/\/$/, '');
   return /\/chat\/completions$/i.test(clean) ? clean : `${clean}/chat/completions`;
+}
+
+export function formatHttpErrorMessage(status: number, rawBody = ''): string {
+  const cleaned = rawBody.replace(/\s+/g, ' ').trim();
+  const isHtml = /^<!doctype html\b|^<html\b|<head\b|<title\b/i.test(cleaned);
+  let detail = '';
+  if (cleaned && !isHtml) {
+    try {
+      const parsed = JSON.parse(cleaned) as { error?: { message?: string } | string; message?: string };
+      const msg = typeof parsed.error === 'string'
+        ? parsed.error
+        : typeof parsed.error?.message === 'string'
+          ? parsed.error.message
+          : typeof parsed.message === 'string'
+            ? parsed.message
+            : cleaned;
+      detail = `（${msg.slice(0, 140)}）`;
+    } catch {
+      detail = `（${cleaned.slice(0, 140)}）`;
+    }
+  }
+
+  if (status >= 520 && status <= 526) {
+    const cfLabel = status === 523
+      ? '源服务器不可达'
+      : status === 522 || status === 524
+        ? '连接或响应超时'
+        : status === 521
+          ? '源服务器已宕机'
+          : '网关异常';
+    return `大模型中转站/源服务器暂时${cfLabel}（Cloudflare HTTP ${status}），不是你的 API Key 或额度问题。请稍后重试，或在「设置 → AI 模型」切换备用线路/官方接口。`;
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return `大模型服务网关暂时繁忙或超时（HTTP ${status}），不是你的密钥问题。请稍后重试，或切换备用接口地址。${detail}`;
+  }
+  if (status === 401 || status === 403) {
+    return `API 鉴权失败（HTTP ${status}），请检查 API Key 是否填错、过期或当前账号无权调用该模型。${detail}`;
+  }
+  if (status === 429) {
+    return `请求触发限流或额度不足（HTTP 429），请稍等片刻重试，或检查模型账号余额/并发限制。${detail}`;
+  }
+  if (status === 404) {
+    return `接口路径或模型名称不存在（HTTP 404），请检查 API 地址（如是否缺少 /v1）与模型名称是否拼写正确。${detail}`;
+  }
+  return `接口返回 HTTP ${status}，请检查权限、模型、密钥或额度。${detail}`;
 }
 
 async function jsonRequest(url: string, headers: Record<string,string>, body: unknown, method: 'POST' | 'GET' = 'POST') {
@@ -138,29 +187,28 @@ async function jsonRequest(url: string, headers: Record<string,string>, body: un
       detail: `${errName}: ${errMsg} | 域名授权=${hasPermission === null ? '未知' : hasPermission ? '已授权' : '未授权'}`,
     });
     if (hasPermission === false && origin) {
-      throw new Error(`尚未授予该接口域名权限（${origin}），请到「AI 设置」点「一键授权全部已配置接口」后重试。`);
+      throw new Error(`尚未授予该接口域名权限（${origin}），请到「设置 → 备份与日志」点「一键授权全部接口」后重试。`);
     }
     if (errName === 'TimeoutError' || errName === 'AbortError') {
-      throw new Error(`接口请求超时（已等待 ${Math.max(1, Math.round(elapsed / 1000))} 秒 · ${safeUrl}），请检查网络或代理；可在「AI 设置 → 运行日志」查看详情。`);
+      throw new Error(`接口请求超时（已等待 ${Math.max(1, Math.round(elapsed / 1000))} 秒 · ${safeUrl}），请检查网络或代理；可在「设置 → 备份与日志」查看详情。`);
     }
-    throw new Error(`接口连接失败或超时（${errName}: ${errMsg} · ${safeUrl}），请检查网络、接口地址或跨域代理；可在「AI 设置 → 运行日志」复制脱敏日志排查。`);
+    throw new Error(`接口连接失败或超时（${errName}: ${errMsg} · ${safeUrl}），请检查网络、接口地址或跨域代理；可在「设置 → 备份与日志」复制脱敏日志排查。`);
   }
   const elapsed = Date.now() - started;
   if (!response.ok) {
-    let detail = '';
+    let rawBody = '';
     try {
-      const errText = (await response.text()).replace(/\s+/g, ' ').trim();
-      if (errText) detail = `（${errText.slice(0, 140)}）`;
+      rawBody = (await response.text()).replace(/\s+/g, ' ').trim();
     } catch {
-      detail = '';
+      rawBody = '';
     }
     void appendDebugLog({
       level: 'error',
       scope: 'llm',
       summary: `${method} ${safeUrl} → HTTP ${response.status} (${elapsed}ms)`,
-      detail: detail || '无响应体',
+      detail: rawBody ? rawBody.slice(0, 220) : '无响应体',
     });
-    throw new Error(`接口返回 HTTP ${response.status}，请检查权限、模型、密钥或额度。${detail}`);
+    throw new Error(formatHttpErrorMessage(response.status, rawBody));
   }
   void appendDebugLog({
     level: 'info',

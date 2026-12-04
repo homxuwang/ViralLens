@@ -12,6 +12,8 @@ import {
 } from './vision-images';
 import { appendDebugLog } from './debug-log';
 import { cacheImagesForUrls } from './image-cache';
+import { fetchGitHubRepoAnalysis } from './github-repo';
+import { getRewriteSkillInstructions, type RewriteSkillId } from './rewrite-skills';
 
 export type QuickAction = 'rewrite' | 'summarize';
 export type TargetPlatform = 'wechat' | 'xiaohongshu' | 'x';
@@ -21,11 +23,13 @@ export interface QuickTransformOptions {
   action?: QuickAction;
   target?: TargetPlatform;
   level?: RewriteLevel;
+  skill?: RewriteSkillId;
   extraNote?: string;
   autoHumanize?: boolean;
   humanizeMode?: HumanizeMode;
   useVisionLayout?: boolean;
   cacheImages?: boolean;
+  enrichGitHub?: boolean;
 }
 
 export const TARGET_LABELS: Record<TargetPlatform, string> = {
@@ -64,9 +68,9 @@ const TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
 };
 
 const GITHUB_TARGET_INSTRUCTIONS: Record<TargetPlatform, string> = {
-  wechat: '任务：将这个 GitHub 开源项目整理为微信公众号推荐文章。输出：1 个真实克制的主标题（# 标题）、1 行摘要（摘要：...，便于自动填充公众号摘要）、开篇直接点出它解决的具体痛点、核心功能拆解、适用人群与典型场景、基于 README 的快速上手/部署要点、客观局限或使用前提（如协议/依赖），并在文末保留真实 GitHub 开源地址链接。禁用“震撼/重磅/吊打/彻底颠覆”等营销词，严禁编造未提及的 Star 数、性能跑分或安装命令，严禁输出「配图建议」「封面文案」等内部备注。',
-  xiaohongshu: '任务：将这个 GitHub 开源项目整理为小红书推荐笔记。输出：2–3 个接地气不夸张的备选标题、口语化短段正文（一句话说清它能帮你解决什么 → 3 个最实用亮点 → 适合谁用与上手难度 → 坦诚提一句局限或门槛）、保留项目名与 GitHub 仓库路径（如 owner/repo）、末尾 3–5 个精准标签（如 #开源项目 #效率工具）。严禁满屏 emoji 堆砌（全文最多 0–3 个，禁止每行开头放 emoji），严禁编造功能或命令。',
-  x: '任务：将这个 GitHub 开源项目整理为 X（Twitter）推荐帖。信息简洁时输出 1 条高密度单帖，内容较丰富时输出 3–5 条编号串推（1/、2/……）。首句直击它解决的真实痛点并给出项目名与 GitHub 链接，中间用短句交代核心能力与局限，去翻译腔、不喊口号。',
+  wechat: '任务：将这个 GitHub 开源项目整理为微信公众号推荐文章。输出：1 个真实克制的主标题（# 标题）、1 行摘要（摘要：...，便于自动填充公众号摘要）、开篇直接点出它解决的具体痛点与核心特色、基于真实目录树/配置文件的技术架构与模块拆解、面向人群与典型使用场景（含不适合谁）、基于 README 的快速上手/部署要点、客观局限与开源协议说明，并在文末保留真实 GitHub 开源地址链接。禁用“震撼/重磅/吊打/彻底颠覆”等营销词，严禁编造未提及的 Star 数、性能跑分、文件名或安装命令，严禁输出「配图建议」「封面文案」等内部备注。',
+  xiaohongshu: '任务：将这个 GitHub 开源项目整理为小红书推荐笔记。输出：2–3 个接地气不夸张的备选标题、口语化短段正文（一句话说清它能帮你解决什么痛点 → 3 个最实用特色与底层架构亮点 → 最适合哪类人用与上手难度 → 坦诚提一句局限或门槛）、保留项目名与 GitHub 仓库路径（如 owner/repo）、末尾 3–5 个精准标签（如 #开源项目 #效率工具）。严禁满屏 emoji 堆砌（全文最多 0–3 个，禁止每行开头放 emoji），严禁编造功能或命令。',
+  x: '任务：将这个 GitHub 开源项目整理为 X（Twitter）推荐帖。信息简洁时输出 1 条高密度单帖，内容较丰富时输出 3–5 条编号串推（1/、2/……）。首句直击它解决的真实痛点并给出项目名与 GitHub 链接，中间用短句交代核心特色、架构亮点、面向人群与局限，去翻译腔、不喊口号。',
 };
 
 const LEVEL_INSTRUCTIONS: Record<QuickAction, Record<RewriteLevel, string>> = {
@@ -97,10 +101,14 @@ export function buildQuickTransformPrompt(
   const visionPlacement = options.useVisionLayout && hasImages
     ? buildVisionPlacementInstructions(imageCount)
     : '';
+  const skillMeta = options.skill
+    ? getRewriteSkillInstructions(options.skill, post.platform, target)
+    : null;
 
   return [
     isGithub ? GITHUB_TARGET_INSTRUCTIONS[target] : TARGET_INSTRUCTIONS[target],
     LEVEL_INSTRUCTIONS[action][level],
+    skillMeta?.instructions ?? '',
     ANTI_AI_GUIDELINES,
     visionPlacement || (hasImages ? '仅引用实际可辨认的图像信息，不脑补看不清的细节。' : '仅依据提供的文字内容，不推测未提供图片或视频的画面。'),
     extra ? `用户补充要求：${extra}` : '',
@@ -232,31 +240,19 @@ export function formatQuickRecordLabel(meta?: { action?: QuickAction; target?: T
   return `${TARGET_LABELS[meta.target]}${ACTION_LABELS[meta.action]}${levelLabel ? ` · ${levelLabel}` : ''}`;
 }
 
-export async function quickRewrite(expectedUrl: string, options: QuickTransformOptions = {}) {
-  const expected = pageKey(expectedUrl);
-  if (!expected) throw new Error('请打开 X 帖子、小红书笔记、公众号文章或可读网页。');
-
+async function transformCapturedPost(
+  post: NoteContent,
+  settings: Awaited<ReturnType<typeof loadSettings>>,
+  options: QuickTransformOptions,
+  tabId?: number,
+) {
   const action: QuickAction = options.action ?? 'rewrite';
   const target: TargetPlatform = options.target ?? 'wechat';
   const level: RewriteLevel = options.level ?? 'medium';
 
-  const settings = await loadSettings();
-  if (settings.mode === 'saas' && (!settings.workerUrl || !settings.token)) {
-    throw new Error('请先到「AI 设置」填写你的模型 API Key，或配置完整的云端服务地址与口令。');
-  }
-
-  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id === undefined) throw new Error('找不到当前标签页。');
-
-  const { url, notes } = await captureActivePage(tab.id, expectedUrl);
-  if (pageKey(url) !== expected) throw new Error('页面已切换，请刷新识别后重试。');
-  const post = notes.find(note => pageKey(note.sourceUrl) === expected) ?? notes[0];
-  if (!post) throw new Error('未采集到当前页面的正文，请展开全文后重试。');
-  if (post.noteType === 'video') throw new Error('一键改写/总结暂不支持纯视频帖。视频请进入单篇分析（可粘贴字幕）。');
-
   if (options.cacheImages && post.images.length > 0) {
     await cacheImagesForUrls(post.images, {
-      tabId: tab.id,
+      tabId,
       sourceUrl: post.sourceUrl,
       maxCount: 9,
     });
@@ -268,7 +264,7 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
 
   if (wantVisionLayout && post.images.length > 0) {
     const prepared = await prepareVisionThumbnails(post.images, 6, {
-      tabId: tab.id,
+      tabId,
       sourceUrl: post.sourceUrl,
     });
     visionOriginalUrls = prepared.map(entry => entry.originalUrl);
@@ -288,7 +284,7 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
 
   const input = buildQuickTransformPrompt(
     post,
-    { action, target, level, extraNote: options.extraNote, useVisionLayout: wantVisionLayout },
+    { action, target, level, skill: options.skill, extraNote: options.extraNote, useVisionLayout: wantVisionLayout },
     modelImages.length,
   );
 
@@ -306,7 +302,7 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
       });
       const fallbackInput = buildQuickTransformPrompt(
         post,
-        { action, target, level, extraNote: options.extraNote, useVisionLayout: false },
+        { action, target, level, skill: options.skill, extraNote: options.extraNote, useVisionLayout: false },
         0,
       );
       body = (await generate(settings, 'quickTransform', fallbackInput, [])).trim();
@@ -357,5 +353,50 @@ export async function quickRewrite(expectedUrl: string, options: QuickTransformO
     sourceUrl: post.sourceUrl,
     original: savedOriginal,
     meta: { action, target, level },
+  });
+}
+
+export async function quickRewrite(expectedUrl: string, options: QuickTransformOptions = {}) {
+  const expected = pageKey(expectedUrl);
+  if (!expected) throw new Error('请打开 X 帖子、小红书笔记、公众号文章、GitHub 仓库或可读网页。');
+
+  const settings = await loadSettings();
+  if (settings.mode === 'saas' && (!settings.workerUrl || !settings.token)) {
+    throw new Error('请先到「设置 → AI 模型」填写你的模型 API Key，或配置完整的云端服务地址与口令。');
+  }
+
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) throw new Error('找不到当前标签页。');
+
+  const { url, notes } = await captureActivePage(tab.id, expectedUrl);
+  if (pageKey(url) !== expected) throw new Error('页面已切换，请刷新识别后重试。');
+  let post = notes.find(note => pageKey(note.sourceUrl) === expected) ?? notes[0];
+  if (!post) throw new Error('未采集到当前页面的正文，请展开全文后重试。');
+  if (post.noteType === 'video') throw new Error('一键改写/总结暂不支持纯视频帖。视频请进入单篇分析（可粘贴字幕）。');
+
+  // When browsing a GitHub repo page, enrich with deep API tree + manifest analysis (graceful fallback to DOM).
+  if (options.enrichGitHub && post.platform === 'github') {
+    try {
+      const deep = await fetchGitHubRepoAnalysis(post.sourceUrl, { githubToken: settings.githubToken });
+      const mergedImages = Array.from(new Set([...deep.note.images, ...post.images])).slice(0, 9);
+      post = { ...deep.note, images: mergedImages };
+    } catch {
+      // Keep visible DOM extraction if GitHub API is offline or rate-limited.
+    }
+  }
+
+  return transformCapturedPost(post, settings, options, tab.id);
+}
+
+export async function quickRewriteGitHubRepo(repoInput: string, options: QuickTransformOptions = {}) {
+  const settings = await loadSettings();
+  if (settings.mode === 'saas' && (!settings.workerUrl || !settings.token)) {
+    throw new Error('请先到「设置 → AI 模型」填写你的模型 API Key，或配置完整的云端服务地址与口令。');
+  }
+
+  const { note } = await fetchGitHubRepoAnalysis(repoInput, { githubToken: settings.githubToken });
+  return transformCapturedPost(note, settings, {
+    ...options,
+    skill: options.skill ?? 'github-deep-dive',
   });
 }

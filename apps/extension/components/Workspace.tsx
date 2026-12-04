@@ -66,6 +66,7 @@ import {
 import type { NoticeTone } from '../lib/notice';
 import { clearDebugLogs, formatDebugLogsText, loadDebugLogs, type DebugLogEntry } from '../lib/debug-log';
 import { cacheImagesForUrls, clearImageCache, countCachedImages } from '../lib/image-cache';
+import { authorizeGitHubApi, fetchGitHubRepoAnalysis } from '../lib/github-repo';
 
 type SettingsTab = 'model' | 'wechat' | 'ops' | 'about';
 type StudioTab = 'publish' | 'format' | 'humanize';
@@ -128,6 +129,7 @@ export function Workspace({
   const [exportIncludeSecrets, setExportIncludeSecrets] = useState(true);
   const [debugLogs, setDebugLogs] = useState<DebugLogEntry[]>([]);
   const [cachedImageCount, setCachedImageCount] = useState(0);
+  const [githubRepoUrl, setGithubRepoUrl] = useState('');
 
   useEffect(() => {
     loadSettings().then(setSettings).catch(() => setRawStatus('设置读取失败'));
@@ -776,6 +778,19 @@ export function Workspace({
                 </>
               )}
 
+              <details className="fold">
+                <summary>可选：GitHub 仓库解析 Token（提升至 5000 次/小时）</summary>
+                <p className="hint" style={{ marginTop: 0 }}>
+                  不填也能直接解析任意公开仓库（匿名每小时 60 次）；高频使用时可填只读 Personal Access Token（仅存本地，绝不上传）。
+                </p>
+                {field('GitHub Token（可选，ghp_ 或 github_pat_ 开头）', 'githubToken', true, 'ghp_...')}
+                {action('保存并授权 GitHub 接口', async () => {
+                  await authorizeGitHubApi();
+                  await storeSettings(settings);
+                  setStatus('GitHub 接口已授权，配置已保存本地', 'success');
+                }, 'secondary-btn')}
+              </details>
+
               <details className="fold" open={Boolean(testResult)}>
                 <summary>连通性验证与短对话测试</summary>
                 <p className="hint" style={{ marginTop: 0 }}>连通测试仅消耗极少 Token（限 16 输出 Token，云端模式 0 消耗）。</p>
@@ -810,7 +825,7 @@ export function Workspace({
               <div className="row">
                 <span className="muted">清理全部本地保存的密钥</span>
                 {action('清空本地密钥', async () => {
-                  const next = { ...settings, key: '', imageKey: '', token: '', wechatAppSecret: '' };
+                  const next = { ...settings, key: '', imageKey: '', token: '', wechatAppSecret: '', githubToken: '' };
                   await storeSettings(next);
                   await clearWechatTokenCache().catch(() => undefined);
                   setSettings(next);
@@ -1160,6 +1175,41 @@ export function Workspace({
                 清空样本
               </button>
             </div>
+
+            {section === 3 && (
+              <details className="fold">
+                <summary>按地址深度解析 GitHub 公开仓库（无需打开网页）</summary>
+                <label style={{ marginTop: 0 }}>
+                  仓库地址或 owner/repo
+                  <input
+                    type="text"
+                    value={githubRepoUrl}
+                    onChange={e => setGithubRepoUrl(e.target.value)}
+                    placeholder="如 https://github.com/homxuwang/ViralLens 或 owner/repo"
+                  />
+                </label>
+                {action('抓取目录树、配置与 README', async () => {
+                  if (!githubRepoUrl.trim()) throw new Error('请先输入 GitHub 公开仓库地址');
+                  await authorizeGitHubApi();
+                  const { note, summary } = await fetchGitHubRepoAnalysis(githubRepoUrl, {
+                    githubToken: settings.githubToken,
+                  });
+                  setCreatorPage('');
+                  setCreatorProfile(undefined);
+                  setNotes([note]);
+                  setSource(note.content);
+                  if (note.images.length > 0) {
+                    void cacheImagesForUrls(note.images, { sourceUrl: note.sourceUrl, maxCount: 9 })
+                      .then(() => countCachedImages().then(setCachedImageCount))
+                      .catch(() => undefined);
+                  }
+                  setStatus(
+                    `已深度解析 ${summary.slug}（${summary.treeFileCount} 文件 · ${summary.manifestFilesRead.length} 份核心配置 · ${summary.images.length} 张演示图），可直接点下方按钮生成。`,
+                    'success',
+                  );
+                }, 'secondary-btn')}
+              </details>
+            )}
 
             <details className="fold">
               <summary>手动粘贴素材 / 导入文件（可选{source.trim() ? ' · 已有素材' : ''}）</summary>

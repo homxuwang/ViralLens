@@ -16,3 +16,14 @@ Third-Party Open-Source Components:
   * MrGeDiao/shuorenhua (https://github.com/MrGeDiao/shuorenhua, MIT License)
   * op7418/Humanizer-zh (https://github.com/op7418/Humanizer-zh, MIT License)
   * pencil20388-eng/stop-slop-zh (https://github.com/pencil20388-eng/stop-slop-zh, MIT License)
+- GitHub Repository Deep Analyzer in apps/extension/lib/github-repo.ts incorporates architecture & filtering patterns from MIT-licensed projects:
+  * ahmedkhaleel2004/gitdiagram (https://github.com/ahmedkhaleel2004/gitdiagram, MIT License)
+  * braedonsaunders/codeflow (https://github.com/braedonsaunders/codeflow, MIT License)
+  * yamadashy/repomix (https://github.com/yamadashy/repomix, MIT License)
+  * AsyncFuncAI/deepwiki-open (https://github.com/AsyncFuncAI/deepwiki-open, MIT License)
+- Built-in Writing & Rewrite Skills in apps/extension/lib/rewrite-skills.ts adapt guidelines from MIT / Apache-2.0 open-source skills:
+  * JimLiu/baoyu-skills (https://github.com/JimLiu/baoyu-skills, MIT License)
+  * Qson8/wechat-writing-skill (https://github.com/Qson8/wechat-writing-skill, MIT License)
+  * aislinn-yang/rednote-writing-skill (https://github.com/aislinn-yang/rednote-writing-skill, MIT License)
+  * JuneYaooo/xhs-writer-skill (https://github.com/JuneYaooo/xhs-writer-skill, Apache-2.0 License)
+  * sergebulaev/x-skills (https://github.com/sergebulaev/x-skills, MIT License)

@@ -19,8 +19,10 @@ export function redactSecrets(input: string): string {
   return input
     .replace(/([?&](?:access_token|key|api_key|token|secret)=)[^&\s"'<>]+/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]')
-    .replace(/("(?:secret|api_key|apiKey|access_token|token|key|wechatAppSecret)"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"')
+    .replace(/("(?:secret|api_key|apiKey|access_token|token|key|wechatAppSecret|githubToken)"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-[REDACTED]')
+    .replace(/\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{12,}\b/g, 'ghp_[REDACTED]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{12,}\b/g, 'github_pat_[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, 'AIza[REDACTED]');
 }
 

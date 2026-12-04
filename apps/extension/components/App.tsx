@@ -10,6 +10,7 @@ import {
   canQuickTransformUrl,
   LEVEL_DESCRIPTIONS,
   quickRewrite,
+  quickRewriteGitHubRepo,
   TARGET_LABELS,
   type QuickAction,
   type RewriteLevel,
@@ -41,6 +42,13 @@ import {
 } from '../lib/wechat-publish';
 import { authorizeImageCdns, authorizeWechatApi, hasWechatApiConfig, pushDraftToWechatApi } from '../lib/wechat-api';
 import { HUMANIZE_MODE_META, type HumanizeMode } from '../lib/humanizer';
+import { authorizeGitHubApi, parseGitHubRepoInput } from '../lib/github-repo';
+import {
+  REWRITE_SKILL_CATALOG,
+  REWRITE_SKILL_MAP,
+  resolveRewriteSkill,
+  type RewriteSkillId,
+} from '../lib/rewrite-skills';
 
 const actions: QuickAction[] = ['rewrite', 'summarize'];
 const targets: TargetPlatform[] = ['wechat', 'xiaohongshu', 'x'];
@@ -49,6 +57,8 @@ const humanizeModes: HumanizeMode[] = ['natural', 'colloquial', 'plain'];
 
 export function App() {
   const [section, setSection] = useState(0);
+  const [sourceMode, setSourceMode] = useState<'page' | 'github'>('page');
+  const [githubInput, setGithubInput] = useState('');
   const [page, setPage] = useState<{ url: string; title: string; connected: boolean }>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -59,6 +69,7 @@ export function App() {
   const [quickAction, setQuickAction] = useState<QuickAction>('rewrite');
   const [targetPlatform, setTargetPlatform] = useState<TargetPlatform>('wechat');
   const [rewriteLevel, setRewriteLevel] = useState<RewriteLevel>('medium');
+  const [rewriteSkill, setRewriteSkill] = useState<RewriteSkillId>('auto');
   const [autoHumanize, setAutoHumanize] = useState(true);
   const [humanizeMode, setHumanizeMode] = useState<HumanizeMode>('colloquial');
   const [useVisionLayout, setUseVisionLayout] = useState(false);
@@ -215,46 +226,78 @@ export function App() {
 
   const rawUrl = page?.url ?? '';
   const context = classifyPage(rawUrl);
+  const parsedGithub = parseGitHubRepoInput(githubInput);
+  const isGithubSource = sourceMode === 'github' || context.kind === 'repo';
   const isGenericWeb = Boolean(page && context.platform === 'unknown' && isReadableWebUrl(rawUrl) && !isKnownPlatformHost(rawUrl));
-  const canTransform = Boolean(page && canQuickTransformUrl(rawUrl));
-  const readyToTransform = canTransform && (isGenericWeb || Boolean(page?.connected));
+  const canTransform = sourceMode === 'github' ? Boolean(parsedGithub) : Boolean(page && canQuickTransformUrl(rawUrl));
+  const readyToTransform = sourceMode === 'github'
+    ? Boolean(parsedGithub)
+    : canTransform && (isGenericWeb || Boolean(page?.connected));
   const pageBadge = isGenericWeb ? '网页内容（通用解析）' : context.label;
   const levelMeta = LEVEL_DESCRIPTIONS[quickAction][rewriteLevel];
+  const resolvedSkillId = resolveRewriteSkill(
+    rewriteSkill,
+    isGithubSource ? 'github' : context.platform,
+    targetPlatform,
+  );
   const hasWechatEditor = targetPlatform === 'wechat' && selectedWechatTabId !== undefined;
   const hasWechatApi = targetPlatform === 'wechat' && wechatApiReady;
 
   async function transformCurrentPage(mode: 'save' | 'fill-editor' | 'push-api' = 'save') {
-    if (!page || !readyToTransform || rewriting) return;
+    if (!readyToTransform || rewriting) return;
+    if (sourceMode === 'page' && !page) return;
+    if (sourceMode === 'github' && !parsedGithub) return;
     setRewriting(true);
     setRewriteError('');
     setOpenedNotice(undefined);
     pushNotice(
-      mode === 'push-api'
-        ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并推送到公众号草稿箱…' : '正在解析原帖、生成稿件并自动上传插图推送到公众号草稿箱…')
-        : mode === 'fill-editor'
-          ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并填充到公众号编辑页…' : '正在解析原帖、生成稿件并填充到公众号编辑页…')
-          : (useVisionLayout ? '正在识图解析当前页面并按图文对应排版生成…' : '正在解析当前页面并调用模型生成…'),
+      sourceMode === 'github'
+        ? mode === 'push-api'
+          ? `正在深度分析 ${parsedGithub!.slug} 的目录架构与 README，并推送公众号草稿箱…`
+          : `正在深度分析 ${parsedGithub!.slug} 的目录树、配置与 README 并生成图文…`
+        : mode === 'push-api'
+          ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并推送到公众号草稿箱…' : '正在解析原帖、生成稿件并自动上传插图推送到公众号草稿箱…')
+          : mode === 'fill-editor'
+            ? (useVisionLayout ? '正在识图解析原帖、图文对应排版并填充到公众号编辑页…' : '正在解析原帖、生成稿件并填充到公众号编辑页…')
+            : (useVisionLayout ? '正在识图解析当前页面并按图文对应排版生成…' : '正在解析当前页面并调用模型生成…'),
       'loading',
     );
     try {
-      // Request optional host permission immediately during the active click user gesture (before slow LLM calls).
-      // Also authorize image CDNs for the current source page (e.g., xhscdn.com for Xiaohongshu first image) so vision & cover upload never hit CORS!
+      const targetSourceUrl = sourceMode === 'github' ? parsedGithub!.repoUrl : page!.url;
+      // Request optional host permissions immediately during the active click user gesture (before slow LLM calls).
+      if (isGithubSource) {
+        await authorizeGitHubApi();
+      }
       if (mode === 'push-api') {
-        await authorizeWechatApi({ wechatApiProxy }, [page.url]);
+        await authorizeWechatApi({ wechatApiProxy }, [targetSourceUrl]);
       } else if (useVisionLayout) {
-        await authorizeImageCdns([page.url]);
+        await authorizeImageCdns([targetSourceUrl]);
       }
       const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
-      const id = await quickRewrite(page.url, {
-        action: quickAction,
-        target: targetPlatform,
-        level: rewriteLevel,
-        extraNote,
-        autoHumanize,
-        humanizeMode,
-        useVisionLayout,
-        cacheImages: true,
-      });
+      const id = sourceMode === 'github'
+        ? await quickRewriteGitHubRepo(parsedGithub!.repoUrl, {
+            action: quickAction,
+            target: targetPlatform,
+            level: rewriteLevel,
+            skill: rewriteSkill,
+            extraNote,
+            autoHumanize,
+            humanizeMode,
+            useVisionLayout,
+            cacheImages: true,
+          })
+        : await quickRewrite(page!.url, {
+            action: quickAction,
+            target: targetPlatform,
+            level: rewriteLevel,
+            skill: rewriteSkill,
+            extraNote,
+            autoHumanize,
+            humanizeMode,
+            useVisionLayout,
+            cacheImages: true,
+            enrichGitHub: true,
+          });
       let popupMsg = '稿件已生成并保存到本地，可编辑、复制或填充发布。';
       let popupTone: NoticeTone = 'success';
       const saved = await library.records.get(id);
@@ -294,7 +337,7 @@ export function App() {
           extraImages: sourceImages,
           coverUrl: firstSourceImage,
           sourceUrl: saved.sourceUrl,
-          tabId: activeTab?.id,
+          tabId: sourceMode === 'page' ? activeTab?.id : undefined,
           stripAuxNotes: true,
         });
         const coverNameMap: Record<string, string> = {
@@ -382,27 +425,54 @@ export function App() {
       <section>
         {section === 0 ? <>
           <article className="card-compact" data-tour="page-card">
-            <div className="row" style={{ marginBottom: 6 }}>
-              <span className="badge">{page ? pageBadge : '等待识别页面'}</span>
-              <button type="button" className="btn-sm" onClick={() => { setRewriteError(''); void refresh(true); void scanWechatTabs(false); }} disabled={loading || rewriting}>
-                {loading ? '读取中…' : '刷新识别'}
+            <div className="segmented" style={{ marginBottom: 10 }}>
+              <button type="button" disabled={rewriting} aria-pressed={sourceMode === 'page'} onClick={() => setSourceMode('page')}>
+                当前网页
+              </button>
+              <button type="button" disabled={rewriting} aria-pressed={sourceMode === 'github'} onClick={() => setSourceMode('github')}>
+                GitHub 仓库地址
               </button>
             </div>
-            {error && <p role="alert" className="error">{error}</p>}
-            {page && <>
-              <h3 className="clamp-2">{page.title || '无页面标题'}</h3>
-              <p className="url" title={page.url}>{page.url}</p>
-            </>}
-            {context.kind === 'creator' && (
-              <button type="button" className="secondary-btn" style={{ marginTop: 8 }} onClick={() => navigateTo(1)}>
-                进入「博主研究」批量采集
-              </button>
+            {sourceMode === 'page' ? (
+              <>
+                <div className="row" style={{ marginBottom: 6 }}>
+                  <span className="badge">{page ? (context.kind === 'repo' ? 'GitHub 仓库 · 深度架构解析' : pageBadge) : '等待识别页面'}</span>
+                  <button type="button" className="btn-sm" onClick={() => { setRewriteError(''); void refresh(true); void scanWechatTabs(false); }} disabled={loading || rewriting}>
+                    {loading ? '读取中…' : '刷新识别'}
+                  </button>
+                </div>
+                {error && <p role="alert" className="error">{error}</p>}
+                {page && <>
+                  <h3 className="clamp-2">{page.title || '无页面标题'}</h3>
+                  <p className="url" title={page.url}>{page.url}</p>
+                </>}
+                {context.kind === 'creator' && (
+                  <button type="button" className="secondary-btn" style={{ marginTop: 8 }} onClick={() => navigateTo(1)}>
+                    进入「博主研究」批量采集
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="row" style={{ marginBottom: 4 }}>
+                  <span className="control-label" style={{ margin: 0 }}>粘贴公开仓库地址或 owner/repo</span>
+                  {parsedGithub && <span className="badge">✓ {parsedGithub.slug}</span>}
+                </div>
+                <input
+                  type="text"
+                  disabled={rewriting}
+                  value={githubInput}
+                  onChange={e => { setGithubInput(e.target.value); setRewriteError(''); }}
+                  placeholder="如 https://github.com/homxuwang/ViralLens 或 owner/repo"
+                />
+                <p className="hint">无需打开网页：自动抓取目录树、语言占比、核心配置与 README，深度拆解特色、架构与面向人群。</p>
+              </>
             )}
           </article>
 
           <article>
             <div className="card-head">
-              <h2>{context.kind === 'repo' ? 'GitHub 开源项目一键推荐' : '一键复刻 / 总结'}</h2>
+              <h2>{isGithubSource ? 'GitHub 开源项目深度推荐' : '一键复刻 / 总结'}</h2>
               <span className="badge badge-neutral">{TARGET_LABELS[targetPlatform]}</span>
             </div>
 
@@ -439,6 +509,25 @@ export function App() {
                   ))}
                 </div>
                 <p className="hint">{levelMeta.hint}</p>
+              </div>
+
+              <div className="control-group">
+                <span className="control-label">写作技能（内置开源 Skill）</span>
+                <select
+                  aria-label="写作技能"
+                  disabled={rewriting}
+                  value={rewriteSkill}
+                  onChange={e => setRewriteSkill(e.target.value as RewriteSkillId)}
+                >
+                  {REWRITE_SKILL_CATALOG.map(item => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+                <p className="hint">
+                  {rewriteSkill === 'auto'
+                    ? `当前自动匹配：${REWRITE_SKILL_MAP[resolvedSkillId].label}`
+                    : REWRITE_SKILL_MAP[rewriteSkill].tagline}
+                </p>
               </div>
 
               <label className="toggle-row">
@@ -514,7 +603,7 @@ export function App() {
                 disabled={rewriting}
                 value={extraNote}
                 onChange={e => setExtraNote(e.target.value)}
-                placeholder={context.kind === 'repo' ? '如：非程序员也能看懂、控制在 1000 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'}
+                placeholder={isGithubSource ? '如：非程序员也能看懂、重点讲架构差异、控制在 1200 字内' : '如：面向职场新人、语气更克制、控制在 600 字内'}
               />
             </details>
 
@@ -522,7 +611,7 @@ export function App() {
               <div className="cta-stack">
                 {hasWechatApi && (
                   <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('push-api')} disabled={!readyToTransform || rewriting}>
-                    {rewriting ? '正在处理并推入草稿箱…' : context.kind === 'repo' ? '整理并直推公众号草稿箱' : `一键${ACTION_LABELS[quickAction]}并直推公众号草稿箱`}
+                    {rewriting ? '正在分析并推入草稿箱…' : isGithubSource ? '深度解析仓库并直推公众号草稿箱' : `一键${ACTION_LABELS[quickAction]}并直推公众号草稿箱`}
                   </button>
                 )}
                 {hasWechatApi && hasWechatEditor ? (
@@ -538,18 +627,22 @@ export function App() {
                   <>
                     {hasWechatEditor && (
                       <button type="button" className="primary-btn" onClick={() => void transformCurrentPage('fill-editor')} disabled={!readyToTransform || rewriting}>
-                        {rewriting ? '正在生成并填充…' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
+                        {rewriting ? '正在生成并填充…' : isGithubSource ? '深度解析仓库并填充到公众号编辑页' : `一键${ACTION_LABELS[quickAction]}并填充到公众号编辑页`}
                       </button>
                     )}
                     <button type="button" className={hasWechatEditor || hasWechatApi ? 'secondary-btn' : 'primary-btn'} onClick={() => void transformCurrentPage('save')} disabled={!readyToTransform || rewriting}>
-                      {rewriting ? '正在解析并生成…' : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
+                      {rewriting ? '正在解析并生成…' : isGithubSource ? `深度解析仓库为${TARGET_LABELS[targetPlatform]}并保存` : `一键${ACTION_LABELS[quickAction]}为${TARGET_LABELS[targetPlatform]}并保存`}
                     </button>
                   </>
                 )}
               </div>
             ) : (
               <p className="muted" style={{ marginTop: 10 }}>
-                {context.kind === 'creator' ? '当前为博主主页，请点击上方按钮进入「博主研究」。' : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」。'}
+                {sourceMode === 'github'
+                  ? '请在上方输入有效的 GitHub 公开仓库地址（如 https://github.com/owner/repo 或 owner/repo）。'
+                  : context.kind === 'creator'
+                    ? '当前为博主主页，请点击上方按钮进入「博主研究」。'
+                    : '请打开具体的 X 帖子、小红书笔记、公众号文章、GitHub 开源项目或任意文章网页后点击「刷新识别」，或切到上方「GitHub 仓库地址」直接输入链接。'}
               </p>
             )}
             {rewriteError && <p role="alert" className="error">{rewriteError}</p>}

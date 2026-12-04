@@ -1,5 +1,15 @@
 # 开发进度
 
+## 2026-12-03 GitHub 公开仓库深度架构解析 + 内置开源写作技能包（Skills）+ 中转站网关报错优化
+
+- **GitHub 公开仓库深度解析引擎（`apps/extension/lib/github-repo.ts`）**：融合 MIT 开源项目 [`gitdiagram`](https://github.com/ahmedkhaleel2004/gitdiagram)、[`codeflow`](https://github.com/braedonsaunders/codeflow)、[`repomix`](https://github.com/yamadashy/repomix) 与 [`deepwiki-open`](https://github.com/AsyncFuncAI/deepwiki-open) 的纯浏览器端架构分析方案：
+  - **双入口支持**：既支持在浏览器打开任意 GitHub 仓库页自动深度增强解析，也可在「一键创作」顶部切到 **「GitHub 仓库地址」**（或在「深度工具 → 跨平台创作」展开仓库解析面板）直接粘贴公开仓库链接或 `owner/repo`，无需打开网页即可一键生成并推送公众号草稿箱。
+  - **真实架构素材拉取**：通过公开 GitHub REST API 与 `raw.githubusercontent.com` 自动拉取元数据（Stars/Forks/协议/Topics/最新 Release）、代码语言占比、过滤噪音后的递归目录树（剔除 `node_modules`/锁文件/二进制）、核心清单文件（`package.json` / `pyproject.toml` / `Cargo.toml` / `go.mod` / `Dockerfile` 等）与完整 README，并把相对路径演示截图还原为高清原图自动缓存到浏览器本地。
+  - **可选 GitHub Token（`apps/extension/lib/ai.ts`、`Workspace.tsx`、`debug-log.ts`）**：在「设置 → AI 模型」提供可折叠的个人只读 Token 选填项（匿名每小时 60 次免费可用，填写后提升至 5000 次/小时），同步接入配置导入导出、清空本地密钥与日志自动脱敏（`ghp_` / `github_pat_`）。
+- **内置 6 套开源写作 / 改写技能包（`apps/extension/lib/rewrite-skills.ts`）**：整合多套 MIT / Apache-2.0 开源 Agent Skills 并在 `NOTICE` 完整署名，支持「自动匹配技能」或手动切换：
+  - 「开源项目深度解读」（GitDiagram + DeepWiki 架构/特色/面向人群拆解）、「公众号实测口语风」（`Qson8/wechat-writing-skill`）、「小红书活人实测 + 违禁词自检」（`aislinn-yang/rednote-writing-skill` & `JuneYaooo/xhs-writer-skill`）、「X 高密度钩子串推」（`sergebulaev/x-skills`）、「结构化深度精读」（`JimLiu/baoyu-skills`）与「通用去 AI 味」。
+- **中转站网关与 Cloudflare 报错直白化（`apps/extension/lib/ai.ts`）**：新增 `formatHttpErrorMessage`，将 Cloudflare `HTTP 520–526`（如 `523 源服务器不可达`）、`502/503/504`、`401/403`、`429`、`404` 分别翻译成直白的中文排查建议，并自动剥离原始 `<!DOCTYPE html>` 网页源码噪声。
+
 ## 2026-11-30 侧边栏 UI 整体精简重构 + 浏览器本地图片缓存防外链转存失败 + 开源排版 / 去 AI 味 / 识图配图排版
 
 - **浏览器本地图片缓存与外链转存全面加固（`apps/extension/lib/image-cache.ts`、`apps/extension/lib/storage.ts`、`apps/extension/lib/wechat-api.ts`、`apps/extension/extractors/index.ts`）**：
